@@ -1,0 +1,370 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template quizaccess_triview/preflight
+
+    Step-by-step hardware, screen-sharing capability, consent, and mobile QR pairing UI for quiz preflight.
+
+    @copyright  2026 Roger Díaz
+    @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+
+    Context variables required for this template:
+    * rootid - Unique DOM ID for the preflight wrapper
+    * cmid - Course module ID
+    * quizid - Quiz ID
+    * attemptid - Quiz attempt ID (0 if new)
+    * sessionid - Initial TriView session ID
+    * reqwebcam - Boolean: whether front webcam is required
+    * reqsidecam - Boolean: whether mobile side camera is required
+    * reqscreen - Boolean: whether full screen share is required
+    * reqaudio - Boolean: whether event-based smart audio monitoring is required
+    * strictmonitor - Boolean: whether full physical monitor share is enforced
+    * reqfocus - Boolean: whether focus / tab loss alerts are active
+    * reqclipboard - Boolean: whether copy, paste, right-click, and printing protection is active
+    * canusemobilefallback - Boolean: whether student is authorized for mobile contingency
+    * isfallbackmobile - Boolean: whether session is already flagged as mobile contingency
+    * consentaccepted - Boolean: whether consent was already accepted on session
+    * mobilepaired - Boolean: whether mobile side camera is currently paired and fresh
+    * qrsvg - Inline SVG markup for mobile pairing QR code
+}}
+<div id="{{rootid}}"
+     class="quizaccess-triview-preflight"
+     data-cmid="{{cmid}}"
+     data-quizid="{{quizid}}"
+     data-attemptid="{{attemptid}}"
+     data-sessionid="{{sessionid}}"
+     data-canusemobilefallback="{{#canusemobilefallback}}1{{/canusemobilefallback}}{{^canusemobilefallback}}0{{/canusemobilefallback}}"
+     data-str-pending="{{#str}}preflight_status_pending, quizaccess_triview{{/str}}"
+     data-str-ok="{{#str}}preflight_status_ok, quizaccess_triview{{/str}}"
+     data-str-consent-ok="{{#str}}preflight_consent_ok, quizaccess_triview{{/str}}"
+     data-str-webcam-ok="{{#str}}preflight_webcam_ok, quizaccess_triview{{/str}}"
+     data-str-webcam-denied="{{#str}}error_camera_denied, quizaccess_triview{{/str}}"
+     data-str-audio-ok="{{#str}}preflight_audio_ok, quizaccess_triview{{/str}}"
+     data-str-audio-denied="{{#str}}error_audio_denied, quizaccess_triview{{/str}}"
+     data-str-audio-muted="{{#str}}error_audio_muted, quizaccess_triview{{/str}}"
+     data-str-audio-unsupported="{{#str}}error_audio_unsupported, quizaccess_triview{{/str}}"
+     data-str-screen-deferred="{{#str}}preflight_screen_deferred, quizaccess_triview{{/str}}"
+     data-str-screen-mobile-fallback="{{#str}}preflight_screen_mobile_fallback, quizaccess_triview{{/str}}"
+     data-str-screen-unsupported="{{#str}}error_screen_unsupported, quizaccess_triview{{/str}}"
+     data-str-mobile-waiting="{{#str}}preflight_mobile_waiting, quizaccess_triview{{/str}}"
+     data-str-mobile-paired="{{#str}}preflight_mobile_paired, quizaccess_triview{{/str}}"
+     data-str-mobile-lost="{{#str}}preflight_mobile_heartbeat_lost, quizaccess_triview{{/str}}"
+     data-str-session-expired="{{#str}}error_session_expired, quizaccess_triview{{/str}}"
+     data-str-progress-count="{{#str}}preflight_progress_count, quizaccess_triview{{/str}}"
+     data-str-progress-ready="{{#str}}preflight_progress_ready, quizaccess_triview{{/str}}"
+     data-str-all-ready="{{#str}}preflight_all_ready, quizaccess_triview{{/str}}"
+     data-str-incomplete="{{#str}}error_preflight_incomplete, quizaccess_triview{{/str}}">
+
+    <!-- TriView Security Header Card with Live Progress -->
+    <div class="quizaccess-triview-header-card">
+        <div class="quizaccess-triview-header-top">
+            <div class="quizaccess-triview-header-brand">
+                <span class="quizaccess-triview-header-emblem" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 3L4 6.5v5.3c0 4.6 3.4 8.7 8 9.7 4.6-1 8-5.1 8-9.7V6.5L12 3z" fill="rgba(255, 255, 255, 0.14)"/>
+                        <circle cx="12" cy="11.2" r="2.6"/>
+                        <path d="M8.5 16.2c1-.8 2.2-1.2 3.5-1.2s2.5.4 3.5 1.2"/>
+                    </svg>
+                </span>
+                <div class="quizaccess-triview-header-copy">
+                    <h3 class="quizaccess-triview-header-title">{{#str}}pluginname, quizaccess_triview{{/str}}</h3>
+                    <p class="quizaccess-triview-header-subtitle">{{#str}}preflight_intro, quizaccess_triview{{/str}}</p>
+                </div>
+            </div>
+            <span class="quizaccess-triview-progress-pill" data-role="progress-pill" aria-live="polite">
+                <svg class="quizaccess-triview-progress-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12"/>
+                </svg>
+                <span data-role="progress-text">0 / 1</span>
+            </span>
+        </div>
+        <div class="quizaccess-triview-header-progress"
+             role="progressbar"
+             aria-valuemin="0"
+             aria-valuemax="100"
+             aria-valuenow="0"
+             aria-label="{{#str}}pluginname, quizaccess_triview{{/str}}"
+             data-role="progress-track">
+            <div class="quizaccess-triview-header-progress-fill" data-role="progress-fill"></div>
+        </div>
+    </div>
+
+    <!-- Step 1: Privacy & Monitoring Consent -->
+    <div class="quizaccess-triview-step {{#consentaccepted}}is-ok{{/consentaccepted}}" data-role="step-consent">
+        <div class="quizaccess-triview-step-header">
+            <div class="quizaccess-triview-step-heading">
+                <span class="quizaccess-triview-step-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                        <path d="M9 12l2 2 4-4"/>
+                    </svg>
+                </span>
+                <h4 class="quizaccess-triview-step-title">{{#str}}preflight_consent_section, quizaccess_triview{{/str}}</h4>
+            </div>
+            <span class="quizaccess-triview-badge {{#consentaccepted}}quizaccess-triview-badge--ok{{/consentaccepted}}{{^consentaccepted}}quizaccess-triview-badge--pending{{/consentaccepted}}"
+                  data-role="consent-badge">
+                {{#consentaccepted}}{{#str}}preflight_status_ok, quizaccess_triview{{/str}}{{/consentaccepted}}
+                {{^consentaccepted}}{{#str}}preflight_status_pending, quizaccess_triview{{/str}}{{/consentaccepted}}
+            </span>
+        </div>
+        <p class="quizaccess-triview-consent-text">{{#str}}consent_text, quizaccess_triview{{/str}}</p>
+        {{#reqaudio}}
+        <div class="quizaccess-triview-audio-privacy" role="note">
+            <svg class="quizaccess-triview-audio-privacy-icon"
+                 width="18"
+                 height="18"
+                 viewBox="0 0 24 24"
+                 fill="none"
+                 stroke="currentColor"
+                 stroke-width="2"
+                 stroke-linecap="round"
+                 stroke-linejoin="round"
+                 aria-hidden="true">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                <line x1="12" y1="19" x2="12" y2="23"/>
+                <line x1="8" y1="23" x2="16" y2="23"/>
+            </svg>
+            <span>{{#str}}consent_audio_notice, quizaccess_triview{{/str}}</span>
+        </div>
+        {{/reqaudio}}
+        {{#reqfocus}}
+        <div class="quizaccess-triview-audio-privacy" role="note">
+            <svg class="quizaccess-triview-audio-privacy-icon"
+                 width="18"
+                 height="18"
+                 viewBox="0 0 24 24"
+                 fill="none"
+                 stroke="currentColor"
+                 stroke-width="2"
+                 stroke-linecap="round"
+                 stroke-linejoin="round"
+                 aria-hidden="true">
+                <rect x="3" y="4" width="18" height="14" rx="2" ry="2"/>
+                <path d="M8 20h8"/>
+                <path d="M12 18v2"/>
+                <circle cx="12" cy="11" r="2.2"/>
+            </svg>
+            <span>{{#str}}consent_focus_notice, quizaccess_triview{{/str}}</span>
+        </div>
+        {{/reqfocus}}
+        {{#reqclipboard}}
+        <div class="quizaccess-triview-audio-privacy" role="note">
+            <svg class="quizaccess-triview-audio-privacy-icon"
+                 width="18"
+                 height="18"
+                 viewBox="0 0 24 24"
+                 fill="none"
+                 stroke="currentColor"
+                 stroke-width="2"
+                 stroke-linecap="round"
+                 stroke-linejoin="round"
+                 aria-hidden="true">
+                <rect x="9" y="2" width="6" height="4" rx="1" ry="1"/>
+                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+                <line x1="9" y1="12" x2="15" y2="18"/>
+                <line x1="15" y1="12" x2="9" y2="18"/>
+            </svg>
+            <span>{{#str}}consent_clipboard_notice, quizaccess_triview{{/str}}</span>
+        </div>
+        {{/reqclipboard}}
+        <label class="quizaccess-triview-consent-check" for="{{rootid}}-consent-checkbox">
+            <input type="checkbox"
+                   id="{{rootid}}-consent-checkbox"
+                   data-role="consent-checkbox"
+                   {{#consentaccepted}}checked{{/consentaccepted}}>
+            <span>{{#str}}consent_label, quizaccess_triview{{/str}}</span>
+        </label>
+        <div class="quizaccess-triview-feedback {{#consentaccepted}}is-ok{{/consentaccepted}}{{^consentaccepted}}quizaccess-triview-hidden{{/consentaccepted}}"
+             data-role="consent-feedback"
+             aria-live="polite">{{#consentaccepted}}{{#str}}preflight_consent_ok, quizaccess_triview{{/str}}{{/consentaccepted}}</div>
+    </div>
+
+    {{#reqwebcam}}
+    <!-- Step 2: Front Webcam -->
+    <div class="quizaccess-triview-step" data-role="step-webcam">
+        <div class="quizaccess-triview-step-header">
+            <div class="quizaccess-triview-step-heading">
+                <span class="quizaccess-triview-step-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M23 7l-7 5 7 5V7z"/>
+                        <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+                    </svg>
+                </span>
+                <h4 class="quizaccess-triview-step-title">{{#str}}preflight_webcam_section, quizaccess_triview{{/str}}</h4>
+            </div>
+            <span class="quizaccess-triview-badge quizaccess-triview-badge--pending" data-role="webcam-badge">
+                {{#str}}preflight_status_pending, quizaccess_triview{{/str}}
+            </span>
+        </div>
+        <div class="quizaccess-triview-webcam-row">
+            <div class="quizaccess-triview-video-wrap quizaccess-triview-hidden" data-role="webcam-preview-wrap">
+                <video class="quizaccess-triview-video" data-role="webcam-preview" autoplay playsinline muted></video>
+            </div>
+            <div class="quizaccess-triview-webcam-controls">
+                <div class="quizaccess-triview-actions">
+                    <button type="button" class="btn btn-secondary quizaccess-triview-action-btn" data-role="webcam-btn">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M23 7l-7 5 7 5V7z"/>
+                            <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+                        </svg>
+                        <span>{{#str}}preflight_webcam_btn, quizaccess_triview{{/str}}</span>
+                    </button>
+                </div>
+                <div class="quizaccess-triview-feedback quizaccess-triview-hidden" data-role="webcam-feedback" aria-live="polite"></div>
+            </div>
+        </div>
+    </div>
+    {{/reqwebcam}}
+
+    {{#reqscreen}}
+    <!-- Step 3: Screen Sharing Support Verification (selector triggered once on attempt page) -->
+    <div class="quizaccess-triview-step" data-role="step-screen">
+        <div class="quizaccess-triview-step-header">
+            <div class="quizaccess-triview-step-heading">
+                <span class="quizaccess-triview-step-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
+                        <line x1="8" y1="21" x2="16" y2="21"/>
+                        <line x1="12" y1="17" x2="12" y2="21"/>
+                    </svg>
+                </span>
+                <h4 class="quizaccess-triview-step-title">{{#str}}preflight_screen_section, quizaccess_triview{{/str}}</h4>
+            </div>
+            <span class="quizaccess-triview-badge quizaccess-triview-badge--pending" data-role="screen-badge">
+                {{#str}}preflight_status_pending, quizaccess_triview{{/str}}
+            </span>
+        </div>
+        {{#strictmonitor}}
+        <p class="quizaccess-triview-hint">{{#str}}strictmonitor_help, quizaccess_triview{{/str}}</p>
+        {{/strictmonitor}}
+        <div class="quizaccess-triview-feedback quizaccess-triview-screen-callout is-pending" data-role="screen-feedback" aria-live="polite">
+            {{#str}}preflight_screen_deferred, quizaccess_triview{{/str}}
+        </div>
+    </div>
+    {{/reqscreen}}
+
+    {{#reqsidecam}}
+    <!-- Step 4: Mobile Side Camera (QR Pairing) -->
+    <div class="quizaccess-triview-step {{#mobilepaired}}is-ok{{/mobilepaired}}" data-role="step-mobile">
+        <div class="quizaccess-triview-step-header">
+            <div class="quizaccess-triview-step-heading">
+                <span class="quizaccess-triview-step-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="6" y="2" width="12" height="20" rx="2.5" ry="2.5"/>
+                        <line x1="12" y1="18" x2="12.01" y2="18"/>
+                    </svg>
+                </span>
+                <h4 class="quizaccess-triview-step-title">{{#str}}preflight_mobile_section, quizaccess_triview{{/str}}</h4>
+            </div>
+            <span class="quizaccess-triview-badge {{#mobilepaired}}quizaccess-triview-badge--ok{{/mobilepaired}}{{^mobilepaired}}quizaccess-triview-badge--pending{{/mobilepaired}}"
+                  data-role="mobile-badge">
+                {{#mobilepaired}}{{#str}}preflight_status_ok, quizaccess_triview{{/str}}{{/mobilepaired}}
+                {{^mobilepaired}}{{#str}}preflight_status_pending, quizaccess_triview{{/str}}{{/mobilepaired}}
+            </span>
+        </div>
+        <p class="quizaccess-triview-consent-text">{{#str}}preflight_qr_instructions, quizaccess_triview{{/str}}</p>
+        <div class="quizaccess-triview-mobile-grid">
+            <div class="quizaccess-triview-qr-box" data-role="qr-container">
+                {{{qrsvg}}}
+            </div>
+            <div class="quizaccess-triview-mobile-meta">
+                <div class="quizaccess-triview-feedback {{#mobilepaired}}is-ok{{/mobilepaired}}{{^mobilepaired}}is-pending{{/mobilepaired}}"
+                     data-role="mobile-feedback"
+                     aria-live="polite">
+                    {{#mobilepaired}}{{#str}}preflight_mobile_paired, quizaccess_triview{{/str}}{{/mobilepaired}}
+                    {{^mobilepaired}}{{#str}}preflight_mobile_waiting, quizaccess_triview{{/str}}{{/mobilepaired}}
+                </div>
+                <div class="quizaccess-triview-actions">
+                    <button type="button" class="btn btn-outline-secondary btn-sm quizaccess-triview-action-btn" data-role="refresh-qr-btn">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="23 4 23 10 17 10"/>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                        </svg>
+                        <span>{{#str}}preflight_mobile_refresh_qr, quizaccess_triview{{/str}}</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+    {{/reqsidecam}}
+
+    {{#reqaudio}}
+    <!-- Microphone Check (Event-Based Smart Audio) -->
+    <div class="quizaccess-triview-step" data-role="step-audio">
+        <div class="quizaccess-triview-step-header">
+            <div class="quizaccess-triview-step-heading">
+                <span class="quizaccess-triview-step-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                        <line x1="12" y1="19" x2="12" y2="23"/>
+                        <line x1="8" y1="23" x2="16" y2="23"/>
+                    </svg>
+                </span>
+                <h4 class="quizaccess-triview-step-title">{{#str}}preflight_audio_section, quizaccess_triview{{/str}}</h4>
+            </div>
+            <span class="quizaccess-triview-badge quizaccess-triview-badge--pending" data-role="audio-badge">
+                {{#str}}preflight_status_pending, quizaccess_triview{{/str}}
+            </span>
+        </div>
+        <div class="quizaccess-triview-actions">
+            <button type="button" class="btn btn-secondary quizaccess-triview-action-btn" data-role="audio-btn">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                    <line x1="12" y1="19" x2="12" y2="23"/>
+                    <line x1="8" y1="23" x2="16" y2="23"/>
+                </svg>
+                <span>{{#str}}preflight_audio_btn, quizaccess_triview{{/str}}</span>
+            </button>
+        </div>
+        <div class="quizaccess-triview-audio-meter-wrap quizaccess-triview-hidden" data-role="audio-meter-wrap">
+            <div class="quizaccess-triview-audio-meter"
+                 role="progressbar"
+                 aria-valuemin="0"
+                 aria-valuemax="100"
+                 aria-valuenow="0"
+                 aria-label="{{#str}}preflight_audio_section, quizaccess_triview{{/str}}"
+                 data-role="audio-meter-track">
+                <div class="quizaccess-triview-audio-meter-bar" data-role="audio-meter-bar"></div>
+            </div>
+            <p class="quizaccess-triview-hint">{{#str}}preflight_audio_level_hint, quizaccess_triview{{/str}}</p>
+        </div>
+        <div class="quizaccess-triview-feedback quizaccess-triview-hidden" data-role="audio-feedback" aria-live="polite"></div>
+    </div>
+    {{/reqaudio}}
+
+    <div class="quizaccess-triview-banner quizaccess-triview-banner--pending"
+         data-role="ready-banner"
+         aria-live="polite">
+        <span class="quizaccess-triview-banner-icon" aria-hidden="true">
+            <svg class="quizaccess-triview-banner-svg is-pending-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9.5"/>
+                <line x1="12" y1="8" x2="12" y2="12.5"/>
+                <circle cx="12" cy="16" r="0.6" fill="currentColor"/>
+            </svg>
+            <svg class="quizaccess-triview-banner-svg is-ok-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9.5"/>
+                <path d="M8.5 12.2l2.4 2.4 4.6-4.8"/>
+            </svg>
+        </span>
+        <span class="quizaccess-triview-banner-text" data-role="ready-banner-text">
+            {{#str}}error_preflight_incomplete, quizaccess_triview{{/str}}
+        </span>
+    </div>
+</div>

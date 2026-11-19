@@ -1,0 +1,341 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template quizaccess_triview/lock_overlay
+
+    Fullscreen lock overlay and floating status HUD for active quiz attempt monitoring.
+
+    @copyright  2026 Roger Díaz
+    @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+
+    Context variables:
+    * hudtitle - Short title shown in the bottom-right HUD pill
+    * hudcamlive - Micro badge label shown on live webcam thumbnail (e.g. LIVE)
+    * hudcamhide - Tooltip label to minimize webcam preview
+    * hudcamshow - Tooltip label to show webcam preview
+    * hudcamtoggle - Accessible button label for toggling webcam preview
+    * showinitially - Boolean: whether overlay should be visible immediately on render
+    * statusok - Initial status badge label
+    * statuspending - Pending status badge label
+    * locktitle - Blocking modal title
+    * lockmessage - Initial blocking message
+    * reqwebcam - Boolean: whether webcam is monitored
+    * reqscreen - Boolean: whether full screen share is monitored
+    * reqsidecam - Boolean: whether mobile side camera is monitored
+    * reqaudio - Boolean: whether smart audio microphone is monitored
+    * webcamlabel - Label for front webcam channel
+    * screenlabel - Label for full screen channel
+    * sidecamlabel - Label for mobile sidecam channel
+    * audiolabel - Label for smart audio microphone channel
+    * hudmiclabel - Short label for Mic indicator in HUD
+    * actionscreen - Button label to share entire screen
+    * actionwebcam - Button label to reactivate webcam
+    * actionaudio - Button label to reactivate microphone
+    * actionexit - Button label to exit back to quiz page
+    * actionfocusack - Button label to acknowledge focus loss alert
+    * closeexit - Accessible label and tooltip for corner close/exit button
+    * sidecamhint - Instruction text to scan reconnection QR code
+    * sidecamqrloading - Loading placeholder text while generating QR code
+    * sidecamrefreshqr - Button label to show or regenerate reconnection QR code
+    * clipboardtoast - Toast message displayed when clipboard or right-click actions are blocked
+}}
+<div id="quizaccess-triview-guard-root" class="quizaccess-triview-guard-root">
+    <!-- Discreet floating toast shown when clipboard, right-click, or print actions are blocked -->
+    <div id="quizaccess-triview-clipboard-toast"
+         class="quizaccess-triview-toast quizaccess-triview-hidden"
+         data-role="clipboard-toast"
+         role="status"
+         aria-live="polite"
+         aria-atomic="true">
+        <span class="quizaccess-triview-toast-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="2" width="6" height="4" rx="1" ry="1"/>
+                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+                <line x1="9" y1="12" x2="15" y2="18"/>
+                <line x1="15" y1="12" x2="9" y2="18"/>
+            </svg>
+        </span>
+        <span class="quizaccess-triview-toast-text" data-role="clipboard-toast-text">{{clipboardtoast}}</span>
+    </div>
+    <!-- Floating live monitoring HUD dock (PiP webcam thumbnail + status pill) -->
+    <div id="quizaccess-triview-hud-wrap" class="quizaccess-triview-hud-wrap" data-role="hud-wrap">
+        {{#reqwebcam}}
+        <div id="quizaccess-triview-hud-cam"
+             class="quizaccess-triview-hud-cam is-pending"
+             data-role="hud-cam-card">
+            <video class="quizaccess-triview-hud-cam-video"
+                   data-role="hud-cam-video"
+                   autoplay
+                   playsinline
+                   muted></video>
+            <span class="quizaccess-triview-hud-cam-badge" data-role="hud-cam-badge">
+                <span class="quizaccess-triview-hud-cam-dot" aria-hidden="true"></span>
+                <span>{{hudcamlive}}</span>
+            </span>
+        </div>
+        {{/reqwebcam}}
+
+        <div id="quizaccess-triview-hud" class="quizaccess-triview-hud" data-role="hud" aria-live="polite">
+            <span class="quizaccess-triview-hud-dot" data-role="hud-dot"></span>
+            <span class="quizaccess-triview-hud-title">{{hudtitle}}</span>
+            <span class="quizaccess-triview-hud-state quizaccess-triview-hidden" data-role="hud-state"></span>
+            {{#reqaudio}}
+            <span class="quizaccess-triview-hud-mic" data-role="hud-mic" title="{{audiolabel}}">
+                <span class="quizaccess-triview-hud-mic-icon" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="9" y="2" width="6" height="11" rx="3" ry="3"/>
+                        <path d="M5 10v1a7 7 0 0 0 14 0v-1"/>
+                        <line x1="12" y1="18" x2="12" y2="22"/>
+                        <line x1="8" y1="22" x2="16" y2="22"/>
+                    </svg>
+                </span>
+                <span class="quizaccess-triview-hud-mic-dot is-pending" data-role="hud-mic-dot"></span>
+                <span class="quizaccess-triview-hud-mic-bars" data-role="hud-mic-bars" aria-hidden="true">
+                    <span class="quizaccess-triview-hud-mic-bar" data-role="hud-mic-bar-1"></span>
+                    <span class="quizaccess-triview-hud-mic-bar" data-role="hud-mic-bar-2"></span>
+                    <span class="quizaccess-triview-hud-mic-bar" data-role="hud-mic-bar-3"></span>
+                </span>
+                <span class="quizaccess-triview-hud-mic-label" data-role="hud-mic-label">{{hudmiclabel}}</span>
+            </span>
+            {{/reqaudio}}
+            {{#reqwebcam}}
+            <button type="button"
+                    class="quizaccess-triview-hud-cam-toggle"
+                    data-role="hud-cam-toggle"
+                    aria-controls="quizaccess-triview-hud-cam"
+                    aria-expanded="true"
+                    aria-label="{{hudcamtoggle}}"
+                    title="{{hudcamhide}}">
+                <span class="is-hide-icon" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="6 9 12 15 18 9"/>
+                    </svg>
+                </span>
+                <span class="is-show-icon" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M23 7l-7 5 7 5V7z"/>
+                        <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+                    </svg>
+                </span>
+            </button>
+            {{/reqwebcam}}
+        </div>
+    </div>
+
+    <!-- Blocking overlay shown whenever a required source is unshared, muted, ended, or timed out -->
+    <div id="quizaccess-triview-lock-overlay"
+         class="quizaccess-triview-lock-overlay {{^showinitially}}quizaccess-triview-hidden{{/showinitially}}"
+         data-role="lock-overlay"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="quizaccess-triview-lock-title">
+        <div class="quizaccess-triview-lock-card">
+            <div class="quizaccess-triview-lock-header">
+                <div class="quizaccess-triview-lock-header-main">
+                    <span class="quizaccess-triview-lock-alert-icon" aria-hidden="true">
+                        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                            <line x1="12" y1="9" x2="12" y2="13"/>
+                            <line x1="12" y1="17" x2="12.01" y2="17"/>
+                        </svg>
+                    </span>
+                    <div class="quizaccess-triview-lock-header-copy">
+                        <h2 id="quizaccess-triview-lock-title" class="quizaccess-triview-lock-title" data-role="lock-title">
+                            {{locktitle}}
+                        </h2>
+                        <p class="quizaccess-triview-lock-subtitle" data-role="lock-subtitle">
+                            {{locksubtitle}}
+                        </p>
+                    </div>
+                </div>
+                <button type="button"
+                        class="quizaccess-triview-lock-corner-close"
+                        data-role="lock-exit-btn"
+                        title="{{closeexit}}"
+                        aria-label="{{closeexit}}">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"/>
+                        <line x1="6" y1="6" x2="18" y2="18"/>
+                    </svg>
+                </button>
+            </div>
+
+            <p class="quizaccess-triview-lock-message" data-role="lock-message" aria-live="assertive">
+                {{lockmessage}}
+            </p>
+
+            <div class="quizaccess-triview-lock-focus-box quizaccess-triview-hidden" data-role="lock-focus-box">
+                <span class="quizaccess-triview-lock-focus-icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                        <circle cx="12" cy="12" r="3"/>
+                    </svg>
+                </span>
+                <span class="quizaccess-triview-lock-focus-count" data-role="lock-focus-count"></span>
+            </div>
+
+            <div class="quizaccess-triview-lock-status-box">
+                <div class="quizaccess-triview-lock-status-header">
+                    <span class="quizaccess-triview-lock-status-icon" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
+                            <path d="M6 10h2.5l1.5-3 2.5 6 1.5-3H18"/>
+                            <line x1="8" y1="21" x2="16" y2="21"/>
+                            <line x1="12" y1="17" x2="12" y2="21"/>
+                        </svg>
+                    </span>
+                    <h3 class="quizaccess-triview-lock-status-title">{{lockstatusheading}}</h3>
+                </div>
+                <ul class="quizaccess-triview-lock-channels">
+                    {{#reqwebcam}}
+                    <li class="quizaccess-triview-lock-channel" data-channel="webcam">
+                        <span class="quizaccess-triview-lock-channel-info">
+                            <span class="quizaccess-triview-lock-channel-icon" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                                    <circle cx="12" cy="13" r="4"/>
+                                </svg>
+                            </span>
+                            <span class="quizaccess-triview-lock-channel-name">{{webcamlabel}}</span>
+                        </span>
+                        <span class="quizaccess-triview-badge quizaccess-triview-badge--pending" data-role="channel-badge-webcam">{{statuspending}}</span>
+                    </li>
+                    {{/reqwebcam}}
+                    {{#reqscreen}}
+                    <li class="quizaccess-triview-lock-channel" data-channel="screen">
+                        <span class="quizaccess-triview-lock-channel-info">
+                            <span class="quizaccess-triview-lock-channel-icon" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
+                                    <line x1="8" y1="21" x2="16" y2="21"/>
+                                    <line x1="12" y1="17" x2="12" y2="21"/>
+                                </svg>
+                            </span>
+                            <span class="quizaccess-triview-lock-channel-name">{{screenlabel}}</span>
+                        </span>
+                        <span class="quizaccess-triview-badge quizaccess-triview-badge--pending" data-role="channel-badge-screen">{{statuspending}}</span>
+                    </li>
+                    {{/reqscreen}}
+                    {{#reqsidecam}}
+                    <li class="quizaccess-triview-lock-channel" data-channel="sidecam">
+                        <span class="quizaccess-triview-lock-channel-info">
+                            <span class="quizaccess-triview-lock-channel-icon" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
+                                    <line x1="12" y1="18" x2="12.01" y2="18"/>
+                                </svg>
+                            </span>
+                            <span class="quizaccess-triview-lock-channel-name">{{sidecamlabel}}</span>
+                        </span>
+                        <span class="quizaccess-triview-badge quizaccess-triview-badge--pending" data-role="channel-badge-sidecam">{{statuspending}}</span>
+                    </li>
+                    {{/reqsidecam}}
+                    {{#reqaudio}}
+                    <li class="quizaccess-triview-lock-channel" data-channel="audio">
+                        <span class="quizaccess-triview-lock-channel-info">
+                            <span class="quizaccess-triview-lock-channel-icon" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                                    <line x1="12" y1="19" x2="12" y2="23"/>
+                                    <line x1="8" y1="23" x2="16" y2="23"/>
+                                </svg>
+                            </span>
+                            <span class="quizaccess-triview-lock-channel-name">{{audiolabel}}</span>
+                        </span>
+                        <span class="quizaccess-triview-badge quizaccess-triview-badge--pending" data-role="channel-badge-audio">{{statuspending}}</span>
+                    </li>
+                    {{/reqaudio}}
+                </ul>
+            </div>
+
+            {{#reqsidecam}}
+            <div class="quizaccess-triview-lock-sidecam quizaccess-triview-hidden" data-role="lock-sidecam-box">
+                <div class="quizaccess-triview-lock-sidecam-grid">
+                    <div class="quizaccess-triview-lock-qr-frame">
+                        <span class="quizaccess-triview-lock-qr-corner is-tl" aria-hidden="true"></span>
+                        <span class="quizaccess-triview-lock-qr-corner is-tr" aria-hidden="true"></span>
+                        <span class="quizaccess-triview-lock-qr-corner is-bl" aria-hidden="true"></span>
+                        <span class="quizaccess-triview-lock-qr-corner is-br" aria-hidden="true"></span>
+                        <div class="quizaccess-triview-qr-box quizaccess-triview-lock-qr-box" data-role="lock-sidecam-qr">
+                            <span class="quizaccess-triview-lock-qr-status">{{sidecamqrloading}}</span>
+                        </div>
+                    </div>
+                    <div class="quizaccess-triview-lock-sidecam-actions">
+                        <div class="quizaccess-triview-lock-sidecam-heading">
+                            <span class="quizaccess-triview-lock-sidecam-icon" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
+                                    <line x1="12" y1="18" x2="12.01" y2="18"/>
+                                </svg>
+                            </span>
+                            <span class="quizaccess-triview-lock-sidecam-title">{{sidecamtitle}}</span>
+                        </div>
+                        <p class="quizaccess-triview-lock-sidecam-hint">{{sidecamhint}}</p>
+                        <button type="button"
+                                class="quizaccess-triview-lock-refresh-btn"
+                                data-role="lock-sidecam-refresh-btn">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polyline points="23 4 23 10 17 10"/>
+                                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                            </svg>
+                            <span>{{sidecamrefreshqr}}</span>
+                        </button>
+                        <div class="quizaccess-triview-feedback quizaccess-triview-hidden"
+                             data-role="lock-sidecam-feedback"
+                             aria-live="polite"></div>
+                    </div>
+                </div>
+            </div>
+            {{/reqsidecam}}
+
+            <div class="quizaccess-triview-lock-actions">
+                {{#reqscreen}}
+                <button type="button"
+                        class="btn btn-primary {{^showinitially}}quizaccess-triview-hidden{{/showinitially}}"
+                        data-role="lock-screen-btn">
+                    {{actionscreen}}
+                </button>
+                {{/reqscreen}}
+                {{#reqwebcam}}
+                <button type="button"
+                        class="btn btn-secondary quizaccess-triview-hidden"
+                        data-role="lock-webcam-btn">
+                    {{actionwebcam}}
+                </button>
+                {{/reqwebcam}}
+                {{#reqaudio}}
+                <button type="button"
+                        class="btn btn-secondary quizaccess-triview-hidden"
+                        data-role="lock-audio-btn">
+                    {{actionaudio}}
+                </button>
+                {{/reqaudio}}
+                <button type="button"
+                        class="btn btn-primary quizaccess-triview-lock-focus-btn quizaccess-triview-hidden"
+                        data-role="lock-focus-ack-btn">
+                    {{actionfocusack}}
+                </button>
+                <button type="button"
+                        class="btn btn-secondary quizaccess-triview-lock-exit-btn"
+                        data-role="lock-exit-btn">
+                    {{actionexit}}
+                </button>
+            </div>
+        </div>
+    </div>
+</div>

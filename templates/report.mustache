@@ -1,0 +1,556 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template quizaccess_triview/report
+
+    Instructor evidence report displaying sessions, filters, angle-tagged timeline, and modal lightbox.
+
+    @copyright  2026 Roger Díaz
+    @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+}}
+<div class="quizaccess-triview-report" id="quizaccess-triview-report-root">
+    <div class="quizaccess-triview-report-header">
+        <div>
+            <h2 class="mb-1">{{#str}}report_heading, quizaccess_triview{{/str}}</h2>
+            <p class="text-muted mb-0">{{quizname}}</p>
+        </div>
+        <div class="quizaccess-triview-actions">
+            {{#canmanage}}
+            <a href="{{deleteallurl}}" class="btn btn-danger">{{#str}}report_delete_all, quizaccess_triview{{/str}}</a>
+            {{/canmanage}}
+            <a href="{{backurl}}" class="btn btn-secondary">{{#str}}report_back_to_quiz, quizaccess_triview{{/str}}</a>
+        </div>
+    </div>
+
+    <!-- Summary KPIs -->
+    <div class="quizaccess-triview-kpis">
+        <div class="quizaccess-triview-kpi-card">
+            <span class="quizaccess-triview-kpi-label">{{#str}}report_sessions_heading, quizaccess_triview{{/str}}</span>
+            <strong class="quizaccess-triview-kpi-value">{{totalsessions}}</strong>
+        </div>
+        <div class="quizaccess-triview-kpi-card">
+            <span class="quizaccess-triview-kpi-label">{{#str}}capturescount, quizaccess_triview{{/str}}</span>
+            <strong class="quizaccess-triview-kpi-value">{{totalcaptures}}</strong>
+        </div>
+        <div class="quizaccess-triview-kpi-card {{#totalincidents}}is-alert{{/totalincidents}}">
+            <span class="quizaccess-triview-kpi-label">{{#str}}incidentscount, quizaccess_triview{{/str}}</span>
+            <strong class="quizaccess-triview-kpi-value">{{totalincidents}}</strong>
+        </div>
+    </div>
+
+    <!-- Filter Bar -->
+    <form method="get" action="{{formaction}}" class="quizaccess-triview-filter-form">
+        <input type="hidden" name="cmid" value="{{cmid}}">
+        <div class="quizaccess-triview-filter-field">
+            <label for="triview-filter-userid">{{#str}}filter_student, quizaccess_triview{{/str}}</label>
+            <select id="triview-filter-userid" name="userid" class="form-control custom-select">
+                <option value="0">{{#str}}filter_all_students, quizaccess_triview{{/str}}</option>
+                {{#students}}
+                <option value="{{id}}" {{#selected}}selected{{/selected}}>{{fullname}}</option>
+                {{/students}}
+            </select>
+        </div>
+        <div class="quizaccess-triview-filter-field">
+            <label for="triview-filter-sourcetype">{{#str}}filter_source, quizaccess_triview{{/str}}</label>
+            <select id="triview-filter-sourcetype" name="sourcetype" class="form-control custom-select">
+                {{#sourcetypes}}
+                <option value="{{value}}" {{#selected}}selected{{/selected}}>{{label}}</option>
+                {{/sourcetypes}}
+            </select>
+        </div>
+        <div class="quizaccess-triview-filter-field">
+            <label for="triview-filter-attemptid">{{#str}}filter_attempt, quizaccess_triview{{/str}}</label>
+            <input type="number"
+                   id="triview-filter-attemptid"
+                   name="attemptid"
+                   min="0"
+                   class="form-control"
+                   value="{{filterattemptid}}">
+        </div>
+        <div class="quizaccess-triview-filter-field">
+            <label for="triview-filter-sessionid">{{#str}}report_filter_session, quizaccess_triview{{/str}}</label>
+            <input type="number"
+                   id="triview-filter-sessionid"
+                   name="sessionid"
+                   min="0"
+                   class="form-control"
+                   value="{{filtersessionid}}">
+        </div>
+        <div class="quizaccess-triview-filter-check">
+            <label for="triview-filter-incidents">
+                <input type="checkbox"
+                       id="triview-filter-incidents"
+                       name="incidentsonly"
+                       value="1"
+                       {{#incidentsonly}}checked{{/incidentsonly}}>
+                <span>{{#str}}filter_incidents_only, quizaccess_triview{{/str}}</span>
+            </label>
+        </div>
+        <div class="quizaccess-triview-filter-check">
+            <label for="triview-filter-unstarted">
+                <input type="checkbox"
+                       id="triview-filter-unstarted"
+                       name="showunstarted"
+                       value="1"
+                       {{#showunstarted}}checked{{/showunstarted}}>
+                <span>{{#str}}filter_show_unstarted, quizaccess_triview{{/str}}</span>
+            </label>
+        </div>
+        <div class="quizaccess-triview-filter-submit">
+            <button type="submit" class="btn btn-primary">{{#str}}filter_apply, quizaccess_triview{{/str}}</button>
+            {{#hasfiltersession}}
+            <a href="{{reseturl}}" class="btn btn-outline-secondary">{{#str}}report_all_sessions, quizaccess_triview{{/str}}</a>
+            {{/hasfiltersession}}
+        </div>
+    </form>
+
+    <!-- Sessions Summary Table -->
+    <h3 id="triview-sessions-heading" class="mt-4 mb-2">{{#str}}report_sessions_heading, quizaccess_triview{{/str}}</h3>
+    {{#hassessions}}
+    <div class="triview-table-card">
+        <div class="table-responsive" tabindex="0" role="region" aria-labelledby="triview-sessions-heading">
+            <table class="table table-hover triview-sessions-table quizaccess-triview-sessions-table">
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>{{#str}}report_student, quizaccess_triview{{/str}}</th>
+                        <th>{{#str}}filter_attempt, quizaccess_triview{{/str}}</th>
+                        <th>{{#str}}report_status, quizaccess_triview{{/str}}</th>
+                        <th>{{#str}}report_consent_accepted, quizaccess_triview{{/str}}</th>
+                        <th>{{#str}}report_last_heartbeat, quizaccess_triview{{/str}}</th>
+                        <th class="text-center triview-col-center">{{#str}}capturescount, quizaccess_triview{{/str}}</th>
+                        <th class="text-center triview-col-center">{{#str}}incidentscount, quizaccess_triview{{/str}}</th>
+                        <th class="text-right text-end triview-col-actions"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {{#sessions}}
+                    <tr class="triview-session-row quizaccess-triview-session-row {{#isselected}}is-selected{{/isselected}}"
+                        data-session-url="{{rowurl}}">
+                        <td>{{id}}</td>
+                        <td>
+                            <span class="triview-student-name">{{studentname}}</span>
+                        </td>
+                        <td>
+                            {{#hasattempt}}
+                            <a href="{{attemptreviewurl}}"
+                               target="_blank"
+                               rel="noopener noreferrer"
+                               class="triview-attempt-pill"
+                               onclick="event.stopPropagation();"
+                               title="{{#str}}report_review_attempt, quizaccess_triview{{/str}} #{{attemptid}}">#{{attemptid}}</a>
+                            {{/hasattempt}}
+                            {{^hasattempt}}
+                            <span class="triview-cell-empty">—</span>
+                            {{/hasattempt}}
+                        </td>
+                        <td>
+                            <div class="triview-status-stack">
+                                <span class="quizaccess-triview-badge quizaccess-triview-badge--{{statusbadge}}">{{statuslabel}}</span>
+                                {{#isfallbackmobile}}
+                                <span class="quizaccess-triview-badge quizaccess-triview-badge--mobilefallback">
+                                    <svg class="triview-badge-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
+                                        <line x1="12" y1="18" x2="12.01" y2="18"/>
+                                    </svg>
+                                    <span>{{#str}}report_mobilefallback_badge, quizaccess_triview{{/str}}</span>
+                                </span>
+                                {{/isfallbackmobile}}
+                            </div>
+                        </td>
+                        <td>
+                            {{#hasconsenttime}}
+                            <div class="triview-datetime" title="{{consenttime}}">
+                                <span class="triview-datetime-date">{{consenttimedate}}</span>
+                                <span class="triview-datetime-time">{{consenttimeclock}}</span>
+                            </div>
+                            {{/hasconsenttime}}
+                            {{^hasconsenttime}}
+                            <span class="triview-cell-empty">—</span>
+                            {{/hasconsenttime}}
+                        </td>
+                        <td>
+                            {{#haslastheartbeat}}
+                            <div class="triview-datetime" title="{{lastheartbeat}}">
+                                <span class="triview-datetime-date">{{lastheartbeatdate}}</span>
+                                <span class="triview-datetime-time">{{lastheartbeatclock}}</span>
+                            </div>
+                            {{/haslastheartbeat}}
+                            {{^haslastheartbeat}}
+                            <span class="triview-cell-empty">—</span>
+                            {{/haslastheartbeat}}
+                        </td>
+                        <td class="text-center triview-col-center">{{capturescount}}</td>
+                        <td class="text-center triview-col-center">
+                            {{#hasincidents}}
+                            <span class="quizaccess-triview-badge quizaccess-triview-badge--error">{{incidentscount}}</span>
+                            {{/hasincidents}}
+                            {{^hasincidents}}0{{/hasincidents}}
+                        </td>
+                        <td class="quizaccess-triview-row-actions text-right text-end triview-col-actions">
+                            <div class="triview-session-actions">
+                                <div class="triview-kebab-dropdown" data-role="session-action-menu">
+                                    <button type="button"
+                                            class="triview-kebab-btn"
+                                            data-role="session-action-toggle"
+                                            aria-haspopup="true"
+                                            aria-expanded="false"
+                                            aria-label="{{#str}}actions{{/str}}"
+                                            title="{{#str}}actions{{/str}}">
+                                        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                            <circle cx="12" cy="5" r="2"/>
+                                            <circle cx="12" cy="12" r="2"/>
+                                            <circle cx="12" cy="19" r="2"/>
+                                        </svg>
+                                    </button>
+                                    <div class="triview-kebab-menu" role="menu">
+                                        {{#isselected}}
+                                        <a href="{{closeurl}}" class="triview-kebab-item" role="menuitem">
+                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <line x1="18" y1="6" x2="6" y2="18"/>
+                                                <line x1="6" y1="6" x2="18" y2="18"/>
+                                            </svg>
+                                            <span>{{#str}}report_close_view, quizaccess_triview{{/str}}</span>
+                                        </a>
+                                        {{/isselected}}
+                                        {{^isselected}}
+                                        <a href="{{filterurl}}" class="triview-kebab-item" role="menuitem">
+                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                                <circle cx="12" cy="12" r="3"/>
+                                            </svg>
+                                            <span>{{#str}}report_view_session, quizaccess_triview{{/str}}</span>
+                                        </a>
+                                        {{/isselected}}
+                                        {{#canmanage}}
+                                        <div class="triview-kebab-divider" role="separator"></div>
+                                        <a href="{{deleteurl}}" class="triview-kebab-item triview-kebab-item--danger" role="menuitem" data-role="delete-session">
+                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <polyline points="3 6 5 6 21 6"/>
+                                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                                            </svg>
+                                            <span>{{#str}}report_delete_session, quizaccess_triview{{/str}}</span>
+                                        </a>
+                                        {{/canmanage}}
+                                    </div>
+                                </div>
+                            </div>
+                        </td>
+                    </tr>
+                    {{/sessions}}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {{/hassessions}}
+    {{^hassessions}}
+    <div class="alert alert-info">{{#str}}no_sessions_found, quizaccess_triview{{/str}}</div>
+    {{/hassessions}}
+
+    <!-- Evidence Timeline -->
+    <div id="triview-timeline" class="quizaccess-triview-timeline-section">
+        <h3 class="mt-4 mb-3">{{#str}}report_timeline_heading, quizaccess_triview{{/str}}</h3>
+        {{^showtimeline}}
+        <div class="quizaccess-triview-empty-timeline">
+            <div class="quizaccess-triview-empty-icon" aria-hidden="true">
+                <svg width="40"
+                     height="40"
+                     viewBox="0 0 24 24"
+                     fill="none"
+                     stroke="currentColor"
+                     stroke-width="1.65"
+                     stroke-linecap="round"
+                     stroke-linejoin="round">
+                    <rect x="3" y="4" width="18" height="14" rx="2" ry="2"/>
+                    <circle cx="9" cy="10" r="2"/>
+                    <path d="M21 15l-4.5-4.5a1.5 1.5 0 0 0-2.1 0L8 17"/>
+                    <path d="M7 21h10"/>
+                </svg>
+            </div>
+            <p class="quizaccess-triview-empty-text">{{#str}}report_empty_timeline_prompt, quizaccess_triview{{/str}}</p>
+        </div>
+        {{/showtimeline}}
+        {{#showtimeline}}
+        <div class="quizaccess-triview-context-bar">
+            <div class="quizaccess-triview-context-top">
+                <div class="quizaccess-triview-context-meta">
+                    {{#hasselectedsession}}
+                    {{#selectedsession}}
+                    <strong class="quizaccess-triview-context-student">{{studentname}}</strong>
+                    <span class="quizaccess-triview-context-chip">#{{id}}</span>
+                    <span class="quizaccess-triview-context-chip">
+                        {{#str}}filter_attempt, quizaccess_triview{{/str}} {{attemptid}}
+                    </span>
+                    <span class="quizaccess-triview-badge quizaccess-triview-badge--{{statusbadge}}">{{statuslabel}}</span>
+                    {{#isfallbackmobile}}
+                    <span class="quizaccess-triview-badge quizaccess-triview-badge--mobilefallback">
+                        <svg class="triview-badge-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
+                            <line x1="12" y1="18" x2="12.01" y2="18"/>
+                        </svg>
+                        <span>{{#str}}report_mobilefallback_badge, quizaccess_triview{{/str}}</span>
+                    </span>
+                    {{/isfallbackmobile}}
+                    <span class="quizaccess-triview-context-stat">
+                        {{#str}}capturescount, quizaccess_triview{{/str}}: <strong>{{capturescount}}</strong>
+                    </span>
+                    <span class="quizaccess-triview-context-stat">
+                        {{#str}}incidentscount, quizaccess_triview{{/str}}:
+                        {{#hasincidents}}
+                        <span class="quizaccess-triview-badge quizaccess-triview-badge--error">{{incidentscount}}</span>
+                        {{/hasincidents}}
+                        {{^hasincidents}}<strong>0</strong>{{/hasincidents}}
+                    </span>
+                    {{/selectedsession}}
+                    {{/hasselectedsession}}
+                    {{^hasselectedsession}}
+                    <strong class="quizaccess-triview-context-student">{{contexttitle}}</strong>
+                    {{#contextsubtitle}}
+                    <span class="quizaccess-triview-context-sub">{{contextsubtitle}}</span>
+                    {{/contextsubtitle}}
+                    {{/hasselectedsession}}
+                </div>
+                <a href="{{closetimelineurl}}" class="btn btn-sm quizaccess-triview-close-session-btn">
+                    {{#str}}report_close_session, quizaccess_triview{{/str}}
+                </a>
+            </div>
+            <div class="quizaccess-triview-quick-pills" role="navigation" aria-label="{{#str}}filter_source, quizaccess_triview{{/str}}">
+                {{#quickpills}}
+                <a href="{{url}}"
+                   class="quizaccess-triview-quick-pill {{#isactive}}is-active{{/isactive}} {{#isincidentpill}}is-incident-pill{{/isincidentpill}}"
+                   {{#isactive}}aria-current="true"{{/isactive}}>{{label}}</a>
+                {{/quickpills}}
+            </div>
+        </div>
+
+        {{#haspagination}}
+        <div class="quizaccess-triview-pagination">
+            <span class="quizaccess-triview-pagination-summary">{{paginationsummary}}</span>
+            <div class="quizaccess-triview-pagination-bar">{{{paginationbar}}}</div>
+        </div>
+        {{/haspagination}}
+
+        {{#hastimeline}}
+        <div class="quizaccess-triview-timeline">
+            {{#timeline}}
+            <article class="quizaccess-triview-ev-card {{#isincident}}is-incident{{/isincident}} {{#isaudio}}is-audio-card{{/isaudio}}">
+                <div class="quizaccess-triview-ev-top">
+                    <span class="quizaccess-triview-angle-badge quizaccess-triview-angle--{{sourcetype}}">
+                        {{#isclipboard}}
+                        <svg class="quizaccess-triview-angle-icon"
+                             width="13"
+                             height="13"
+                             viewBox="0 0 24 24"
+                             fill="none"
+                             stroke="currentColor"
+                             stroke-width="2.1"
+                             stroke-linecap="round"
+                             stroke-linejoin="round"
+                             aria-hidden="true">
+                            <rect x="9" y="2" width="6" height="4" rx="1" ry="1"/>
+                            <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+                            <line x1="9" y1="12" x2="15" y2="18"/>
+                            <line x1="15" y1="12" x2="9" y2="18"/>
+                        </svg>
+                        {{/isclipboard}}
+                        <span>{{anglelabel}}</span>
+                    </span>
+                    {{#isincident}}
+                    <span class="quizaccess-triview-badge quizaccess-triview-badge--error">
+                        {{#isaudio}}{{#str}}incident_audio_badge, quizaccess_triview{{/str}}{{/isaudio}}
+                        {{^isaudio}}
+                            {{#isfocus}}{{#str}}incident_focus_badge, quizaccess_triview{{/str}}{{/isfocus}}
+                            {{^isfocus}}
+                                {{#isclipboard}}{{#str}}incident_clipboard_badge, quizaccess_triview{{/str}}{{/isclipboard}}
+                                {{^isclipboard}}{{#str}}incident_badge, quizaccess_triview{{/str}}{{/isclipboard}}
+                            {{/isfocus}}
+                        {{/isaudio}}
+                    </span>
+                    {{/isincident}}
+                    <span class="quizaccess-triview-ev-time">{{timeformatted}}</span>
+                </div>
+
+                {{#hasimage}}
+                <button type="button"
+                        class="quizaccess-triview-thumb-btn"
+                        data-role="lightbox-trigger"
+                        data-img-url="{{imageurl}}"
+                        data-student="{{studentname}}"
+                        data-angle="{{anglelabel}}"
+                        data-time="{{timeformatted}}"
+                        data-sessionid="{{sessionid}}"
+                        data-attemptid="{{attemptid}}"
+                        data-is-incident="{{#isincident}}1{{/isincident}}{{^isincident}}0{{/isincident}}"
+                        data-notes="{{notes}}">
+                    <img src="{{imageurl}}"
+                         alt="{{#str}}report_capture_alt, quizaccess_triview{{/str}} — {{anglelabel}}"
+                         loading="lazy"
+                         class="quizaccess-triview-thumb-img">
+                </button>
+                {{/hasimage}}
+                {{#hasaudio}}
+                <div class="quizaccess-triview-audio-card-body">
+                    <div class="quizaccess-triview-audio-wave">
+                        <svg class="quizaccess-triview-audio-wave-icon"
+                             width="26"
+                             height="26"
+                             viewBox="0 0 24 24"
+                             fill="none"
+                             stroke="currentColor"
+                             stroke-width="2"
+                             stroke-linecap="round"
+                             stroke-linejoin="round"
+                             aria-hidden="true">
+                            <path d="M2 12h2"/>
+                            <path d="M6 8v8"/>
+                            <path d="M10 4v16"/>
+                            <path d="M14 9v6"/>
+                            <path d="M18 6v12"/>
+                            <path d="M22 12h-2"/>
+                        </svg>
+                        <span class="quizaccess-triview-audio-label">{{#str}}report_audio_clip_label, quizaccess_triview{{/str}}</span>
+                    </div>
+                    <audio class="quizaccess-triview-audio-player" controls preload="none" src="{{fileurl}}">
+                        <a href="{{fileurl}}">{{#str}}report_audio_download, quizaccess_triview{{/str}}</a>
+                    </audio>
+                </div>
+                {{/hasaudio}}
+                {{^hasimage}}
+                {{^hasaudio}}
+                <div class="quizaccess-triview-telemetry-box {{#isclipboard}}is-clipboard-telemetry{{/isclipboard}}">
+                    {{#isclipboard}}
+                    <svg class="quizaccess-triview-telemetry-icon"
+                         width="22"
+                         height="22"
+                         viewBox="0 0 24 24"
+                         fill="none"
+                         stroke="currentColor"
+                         stroke-width="2"
+                         stroke-linecap="round"
+                         stroke-linejoin="round"
+                         aria-hidden="true">
+                        <rect x="9" y="2" width="6" height="4" rx="1" ry="1"/>
+                        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+                        <line x1="9" y1="12" x2="15" y2="18"/>
+                        <line x1="15" y1="12" x2="9" y2="18"/>
+                    </svg>
+                    {{/isclipboard}}
+                    <span>{{#str}}report_no_image, quizaccess_triview{{/str}}</span>
+                </div>
+                {{/hasaudio}}
+                {{/hasimage}}
+
+                <div class="quizaccess-triview-ev-meta">
+                    <div class="quizaccess-triview-ev-student">{{studentname}}</div>
+                    <div class="quizaccess-triview-ev-ids">
+                        #{{sessionid}} · {{#str}}filter_attempt, quizaccess_triview{{/str}} {{attemptid}}
+                    </div>
+                    {{#hasnotes}}
+                    <div class="quizaccess-triview-ev-notes">{{notes}}</div>
+                    {{/hasnotes}}
+                </div>
+            </article>
+            {{/timeline}}
+        </div>
+        {{/hastimeline}}
+        {{^hastimeline}}
+        <div class="alert alert-secondary">{{#str}}no_captures_found, quizaccess_triview{{/str}}</div>
+        {{/hastimeline}}
+
+        {{#haspagination}}
+        <div class="quizaccess-triview-pagination">
+            <span class="quizaccess-triview-pagination-summary">{{paginationsummary}}</span>
+            <div class="quizaccess-triview-pagination-bar">{{{paginationbar}}}</div>
+        </div>
+        {{/haspagination}}
+        {{/showtimeline}}
+    </div>
+
+    <!-- Lightbox Modal -->
+    <div id="quizaccess-triview-lightbox"
+         class="quizaccess-triview-lightbox quizaccess-triview-hidden"
+         data-role="lightbox"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="quizaccess-triview-lb-title">
+        <div class="quizaccess-triview-lightbox-backdrop" data-role="lightbox-close"></div>
+        <div class="quizaccess-triview-lightbox-dialog">
+            <div class="quizaccess-triview-lightbox-header">
+                <div class="quizaccess-triview-lightbox-titlewrap">
+                    <h4 id="quizaccess-triview-lb-title" class="m-0" data-role="lightbox-title"></h4>
+                    <span class="quizaccess-triview-badge quizaccess-triview-badge--error quizaccess-triview-hidden"
+                          data-role="lightbox-incident-badge">
+                        {{#str}}incident_badge, quizaccess_triview{{/str}}
+                    </span>
+                </div>
+                <div class="quizaccess-triview-lightbox-header-actions">
+                    <span class="quizaccess-triview-lightbox-counter"
+                          data-role="lightbox-counter"
+                          aria-live="polite"></span>
+                    <button type="button"
+                            class="btn btn-sm btn-secondary"
+                            data-role="lightbox-close"
+                            aria-label="{{#str}}report_close_modal, quizaccess_triview{{/str}}">
+                        &times;
+                    </button>
+                </div>
+            </div>
+            <div class="quizaccess-triview-lightbox-body" data-role="lightbox-body">
+                <button type="button"
+                        class="quizaccess-triview-lightbox-nav quizaccess-triview-lightbox-nav--prev"
+                        data-role="lightbox-prev"
+                        aria-label="{{#str}}report_prev_capture, quizaccess_triview{{/str}}"
+                        title="{{#str}}report_prev_capture, quizaccess_triview{{/str}}">
+                    <span aria-hidden="true">&#8249;</span>
+                </button>
+                <img src="" alt="{{#str}}report_capture_alt, quizaccess_triview{{/str}}" data-role="lightbox-img">
+                <button type="button"
+                        class="quizaccess-triview-lightbox-nav quizaccess-triview-lightbox-nav--next"
+                        data-role="lightbox-next"
+                        aria-label="{{#str}}report_next_capture, quizaccess_triview{{/str}}"
+                        title="{{#str}}report_next_capture, quizaccess_triview{{/str}}">
+                    <span aria-hidden="true">&#8250;</span>
+                </button>
+            </div>
+            <div class="quizaccess-triview-lightbox-footer"
+                 data-str-attempt="{{#str}}filter_attempt, quizaccess_triview{{/str}}"
+                 data-str-capture-alt="{{#str}}report_capture_alt, quizaccess_triview{{/str}}">
+                <div class="quizaccess-triview-lightbox-info">
+                    <div class="quizaccess-triview-lightbox-meta" data-role="lightbox-meta"></div>
+                    <div class="quizaccess-triview-lightbox-notes quizaccess-triview-hidden" data-role="lightbox-notes"></div>
+                </div>
+                <div class="quizaccess-triview-lightbox-controls">
+                    <button type="button"
+                            class="btn btn-sm btn-outline-secondary"
+                            data-role="lightbox-prev"
+                            aria-label="{{#str}}report_prev_capture, quizaccess_triview{{/str}}"
+                            title="{{#str}}report_prev_capture, quizaccess_triview{{/str}}">
+                        &#8249;
+                    </button>
+                    <span class="quizaccess-triview-lightbox-counter" data-role="lightbox-counter"></span>
+                    <button type="button"
+                            class="btn btn-sm btn-outline-secondary"
+                            data-role="lightbox-next"
+                            aria-label="{{#str}}report_next_capture, quizaccess_triview{{/str}}"
+                            title="{{#str}}report_next_capture, quizaccess_triview{{/str}}">
+                        &#8250;
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

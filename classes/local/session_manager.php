@@ -1173,7 +1173,8 @@ class session_manager {
     }
 
     /**
-     * Checks whether any non-sidecam monitoring source (webcam, screen, audio, focus, or translate) has an unresolved blocking incident.
+     * Checks whether any non-sidecam monitoring source (webcam, screen, audio, focus, or translate)
+     * has an unresolved blocking incident.
      *
      * @param int $sessionid Session ID.
      * @return bool True if at least one PC source currently has an open interruption incident.

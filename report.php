@@ -34,7 +34,8 @@ $filteruserid = optional_param('userid', 0, PARAM_INT);
 $filterattemptid = optional_param('attemptid', 0, PARAM_INT);
 $filtersessionid = optional_param('sessionid', 0, PARAM_INT);
 $filtersourcetype = optional_param('sourcetype', '', PARAM_ALPHA);
-if (!in_array($filtersourcetype, ['webcam', 'screen', 'sidecam', 'audio', 'focus', 'clipboard', 'translate', 'focusclipboard'], true)) {
+$allowedsources = ['webcam', 'screen', 'sidecam', 'audio', 'focus', 'clipboard', 'translate', 'focusclipboard'];
+if (!in_array($filtersourcetype, $allowedsources, true)) {
     $filtersourcetype = '';
 }
 $incidentsonly = optional_param('incidentsonly', 0, PARAM_BOOL);

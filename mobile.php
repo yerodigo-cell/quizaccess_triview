@@ -205,6 +205,11 @@ HTML;
     $dimbutton = s(get_string('mobile_dim_button', 'quizaccess_triview'));
     $dimtitle = s(get_string('mobile_dim_title', 'quizaccess_triview'));
     $dimactivehint = s(get_string('mobile_dim_active_hint', 'quizaccess_triview'));
+    $handtappath =
+        'M19 33.5V14.5a2.5 2.5 0 0 1 5 0V24a2.1 2.1 0 0 1 4.2 0v1.5' .
+        'a2.05 2.05 0 0 1 4.1 0V27a1.95 1.95 0 0 1 3.9 0v5.5' .
+        'c0 5.5-3.6 9.8-9.5 9.8h-4.4c-3.8 0-6.9-2.1-8.9-5.4' .
+        'l-2.6-4.2a2.2 2.2 0 0 1 3.4-2.7L19 33.5Z';
     $configjson = json_encode(
         $jsconfig,
         JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT
@@ -365,8 +370,8 @@ HTML;
                         stroke-opacity="0.65" stroke-linecap="round"/>
                     <path d="M15.1 13.1A6.5 6.5 0 0 1 27.9 13.1" stroke="#38BDF8" stroke-width="2"
                         stroke-linecap="round"/>
-                    <path d="M19 33.5V14.5a2.5 2.5 0 0 1 5 0V24a2.1 2.1 0 0 1 4.2 0v1.5a2.05 2.05 0 0 1 4.1 0V27a1.95 1.95 0 0 1 3.9 0v5.5c0 5.5-3.6 9.8-9.5 9.8h-4.4c-3.8 0-6.9-2.1-8.9-5.4l-2.6-4.2a2.2 2.2 0 0 1 3.4-2.7L19 33.5Z"
-                        stroke="#F8FAFC" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="{$handtappath}" stroke="#F8FAFC" stroke-width="2"
+                        stroke-linecap="round" stroke-linejoin="round"/>
                     <path d="M24 24v3.5M28.2 25.5v3M32.3 27v2.5" stroke="#F8FAFC" stroke-width="1.8"
                         stroke-linecap="round"/>
                 </svg>

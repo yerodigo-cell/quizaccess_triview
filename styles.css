@@ -2360,12 +2360,13 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     content: "";
     position: absolute;
     inset: 0;
-    background: linear-gradient(
-        105deg,
-        rgba(148, 163, 184, 0) 20%,
-        rgba(148, 163, 184, 0.14) 50%,
-        rgba(148, 163, 184, 0) 80%
-    );
+    background:
+        linear-gradient(
+            105deg,
+            rgba(148, 163, 184, 0) 20%,
+            rgba(148, 163, 184, 0.14) 50%,
+            rgba(148, 163, 184, 0) 80%
+        );
     transform: translateX(-100%);
 }
 

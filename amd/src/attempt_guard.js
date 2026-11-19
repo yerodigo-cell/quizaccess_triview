@@ -832,6 +832,55 @@ const skipTemplateLiteral = (code, startIndex) => {
 };
 
 /**
+ * Advances past whitespace, comments, quotes, template literals, or regex literals during JS lexical scanning.
+ *
+ * @param {string} code Source string.
+ * @param {number} i Current offset.
+ * @param {string} prevSigChar Previous non-trivia character.
+ * @param {string} prevWord Previous identifier token.
+ * @return {{nextIndex: number, prevSigChar: string, prevWord: string}|null} Next scanner state or null.
+ */
+const skipJsTriviaOrLiteral = (code, i, prevSigChar, prevWord) => {
+    const ch = code[i];
+    if (/\s/.test(ch)) {
+        return {nextIndex: i + 1, prevSigChar, prevWord};
+    }
+    if (ch === '\'' || ch === '"') {
+        return {nextIndex: skipQuotedString(code, i), prevSigChar: ch, prevWord: ''};
+    }
+    if (ch === '`') {
+        return {nextIndex: skipTemplateLiteral(code, i), prevSigChar: '`', prevWord: ''};
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+        const nl = code.indexOf('\n', i + 2);
+        return {nextIndex: nl === -1 ? code.length : nl + 1, prevSigChar, prevWord};
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+        const end = code.indexOf('*/', i + 2);
+        return {nextIndex: end === -1 ? code.length : end + 2, prevSigChar, prevWord};
+    }
+    if (ch === '/' && (SPA_REGEX_PREFIX_CHARS.has(prevSigChar) || SPA_REGEX_PREFIX_WORDS.has(prevWord))) {
+        return {nextIndex: skipRegexLiteral(code, i), prevSigChar: '/', prevWord: ''};
+    }
+    return null;
+};
+
+/**
+ * Reads a contiguous JS identifier starting at offset i.
+ *
+ * @param {string} code Source string.
+ * @param {number} i Starting offset.
+ * @return {{word: string, endIndex: number}} Identifier slice and end offset.
+ */
+const readJsIdent = (code, i) => {
+    let j = i + 1;
+    while (j < code.length && isJsIdentChar(code[j])) {
+        j++;
+    }
+    return {word: code.slice(i, j), endIndex: j};
+};
+
+/**
  * Finds the matching closing delimiter for openChar at openIndex while respecting strings, comments, and regexes.
  *
  * @param {string} code Source string.
@@ -850,47 +899,19 @@ function findMatchingDelimiter(code, openIndex, openChar, closeChar) {
     let prevWord = '';
 
     while (i < code.length && depth > 0) {
+        const trivia = skipJsTriviaOrLiteral(code, i, prevSigChar, prevWord);
+        if (trivia) {
+            i = trivia.nextIndex;
+            prevSigChar = trivia.prevSigChar;
+            prevWord = trivia.prevWord;
+            continue;
+        }
         const ch = code[i];
-        if (/\s/.test(ch)) {
-            i++;
-            continue;
-        }
-        if (ch === '\'' || ch === '"') {
-            i = skipQuotedString(code, i);
-            prevSigChar = ch;
-            prevWord = '';
-            continue;
-        }
-        if (ch === '`') {
-            i = skipTemplateLiteral(code, i);
-            prevSigChar = '`';
-            prevWord = '';
-            continue;
-        }
-        if (ch === '/' && code[i + 1] === '/') {
-            const nl = code.indexOf('\n', i + 2);
-            i = nl === -1 ? code.length : nl + 1;
-            continue;
-        }
-        if (ch === '/' && code[i + 1] === '*') {
-            const end = code.indexOf('*/', i + 2);
-            i = end === -1 ? code.length : end + 2;
-            continue;
-        }
-        if (ch === '/' && (SPA_REGEX_PREFIX_CHARS.has(prevSigChar) || SPA_REGEX_PREFIX_WORDS.has(prevWord))) {
-            i = skipRegexLiteral(code, i);
-            prevSigChar = '/';
-            prevWord = '';
-            continue;
-        }
         if (isJsIdentChar(ch)) {
-            let j = i + 1;
-            while (j < code.length && isJsIdentChar(code[j])) {
-                j++;
-            }
-            prevWord = code.slice(i, j);
-            prevSigChar = code[j - 1];
-            i = j;
+            const ident = readJsIdent(code, i);
+            prevWord = ident.word;
+            prevSigChar = code[ident.endIndex - 1];
+            i = ident.endIndex;
             continue;
         }
         if (ch === openChar) {
@@ -1024,6 +1045,74 @@ const shouldRunSpaAmdCall = (deps, callSnippet) => {
 };
 
 /**
+ * Extracts the inner callback body from a require(['core/first'], function() { ... }) wrapper.
+ *
+ * @param {string} code Source string.
+ * @param {number} closeBracketIdx Closing bracket index of ['core/first'].
+ * @param {number} closeParenIdx Closing parenthesis index of require(...).
+ * @return {string|null} Inner callback body or null if not found.
+ */
+const extractCoreFirstBody = (code, closeBracketIdx, closeParenIdx) => {
+    const bodyOpenIdx = code.indexOf('{', closeBracketIdx + 1);
+    if (bodyOpenIdx === -1 || bodyOpenIdx >= closeParenIdx) {
+        return null;
+    }
+    const bodyCloseIdx = findMatchingDelimiter(code, bodyOpenIdx, '{', '}');
+    if (bodyCloseIdx === -1 || bodyCloseIdx >= closeParenIdx) {
+        return null;
+    }
+    return code.slice(bodyOpenIdx + 1, bodyCloseIdx);
+};
+
+/**
+ * Inspects a potential require(...) call at offset i and records safe AMD snippets.
+ *
+ * @param {string} code Source string.
+ * @param {number} i Start offset of the 'require' identifier.
+ * @param {number} identEnd End offset of the 'require' identifier.
+ * @param {boolean} isWindowRequire Whether preceded by window.
+ * @param {Array<{deps: string[], code: string}>} out Accumulator array.
+ * @param {Function} onInnerBody Callback used to recurse into core/first wrapper bodies.
+ * @return {number} Offset right after closing ')' or -1 if not a valid require(...) call.
+ */
+const consumeRequireCallAt = (code, i, identEnd, isWindowRequire, out, onInnerBody) => {
+    const openParenIdx = skipWhitespaceAndComments(code, identEnd);
+    if (openParenIdx >= code.length || code[openParenIdx] !== '(') {
+        return -1;
+    }
+    const closeParenIdx = findMatchingDelimiter(code, openParenIdx, '(', ')');
+    if (closeParenIdx === -1) {
+        return -1;
+    }
+    const argStart = skipWhitespaceAndComments(code, openParenIdx + 1);
+    if (argStart >= closeParenIdx || code[argStart] !== '[') {
+        return -1;
+    }
+    const closeBracketIdx = findMatchingDelimiter(code, argStart, '[', ']');
+    if (closeBracketIdx === -1 || closeBracketIdx >= closeParenIdx) {
+        return -1;
+    }
+    const deps = extractStringLiteralsFromRange(code, argStart + 1, closeBracketIdx, false);
+    if (deps.length === 1 && deps[0] === 'core/first') {
+        const innerBody = extractCoreFirstBody(code, closeBracketIdx, closeParenIdx);
+        if (innerBody !== null) {
+            onInnerBody(innerBody, out);
+        }
+        return closeParenIdx + 1;
+    }
+    const callStartIdx = isWindowRequire ? code.lastIndexOf('window', i) : i;
+    const callSnippet = code.slice(callStartIdx, closeParenIdx + 1);
+    if (shouldRunSpaAmdCall(deps, callSnippet)) {
+        const pendingStmt = extractPrecedingJsPending(code, callStartIdx);
+        out.push({
+            deps,
+            code: pendingStmt ? `${pendingStmt}\n${callSnippet};` : `${callSnippet};`,
+        });
+    }
+    return closeParenIdx + 1;
+};
+
+/**
  * Scans JS source for safe question/editor AMD require() blocks, unwrapping core/first automatically.
  *
  * @param {string} code Inline script source text.
@@ -1035,102 +1124,74 @@ const extractSafeAmdSnippets = (code, out) => {
     let prevWord = '';
 
     while (i < code.length) {
+        const trivia = skipJsTriviaOrLiteral(code, i, prevSigChar, prevWord);
+        if (trivia) {
+            i = trivia.nextIndex;
+            prevSigChar = trivia.prevSigChar;
+            prevWord = trivia.prevWord;
+            continue;
+        }
         const ch = code[i];
-        if (/\s/.test(ch)) {
-            i++;
-            continue;
-        }
-        if (ch === '\'' || ch === '"') {
-            i = skipQuotedString(code, i);
-            prevSigChar = ch;
-            prevWord = '';
-            continue;
-        }
-        if (ch === '`') {
-            i = skipTemplateLiteral(code, i);
-            prevSigChar = '`';
-            prevWord = '';
-            continue;
-        }
-        if (ch === '/' && code[i + 1] === '/') {
-            const nl = code.indexOf('\n', i + 2);
-            i = nl === -1 ? code.length : nl + 1;
-            continue;
-        }
-        if (ch === '/' && code[i + 1] === '*') {
-            const end = code.indexOf('*/', i + 2);
-            i = end === -1 ? code.length : end + 2;
-            continue;
-        }
-        if (ch === '/' && (SPA_REGEX_PREFIX_CHARS.has(prevSigChar) || SPA_REGEX_PREFIX_WORDS.has(prevWord))) {
-            i = skipRegexLiteral(code, i);
-            prevSigChar = '/';
-            prevWord = '';
-            continue;
-        }
         if (isJsIdentChar(ch)) {
-            let j = i + 1;
-            while (j < code.length && isJsIdentChar(code[j])) {
-                j++;
-            }
-            const word = code.slice(i, j);
+            const ident = readJsIdent(code, i);
             const isWindowRequire = (
-                word === 'require' &&
+                ident.word === 'require' &&
                 prevSigChar === '.' &&
                 /(?:^|[^\w$.])window\s*\.\s*$/.test(code.slice(Math.max(0, i - 16), i))
             );
-            if (word === 'require' && (prevSigChar !== '.' || isWindowRequire)) {
-                const openParenIdx = skipWhitespaceAndComments(code, j);
-                if (openParenIdx < code.length && code[openParenIdx] === '(') {
-                    const closeParenIdx = findMatchingDelimiter(code, openParenIdx, '(', ')');
-                    if (closeParenIdx !== -1) {
-                        const argStart = skipWhitespaceAndComments(code, openParenIdx + 1);
-                        if (argStart < closeParenIdx && code[argStart] === '[') {
-                            const closeBracketIdx = findMatchingDelimiter(code, argStart, '[', ']');
-                            if (closeBracketIdx !== -1 && closeBracketIdx < closeParenIdx) {
-                                const deps = extractStringLiteralsFromRange(code, argStart + 1, closeBracketIdx, false);
-                                if (deps.length === 1 && deps[0] === 'core/first') {
-                                    const bodyOpenIdx = code.indexOf('{', closeBracketIdx + 1);
-                                    if (bodyOpenIdx !== -1 && bodyOpenIdx < closeParenIdx) {
-                                        const bodyCloseIdx = findMatchingDelimiter(code, bodyOpenIdx, '{', '}');
-                                        if (bodyCloseIdx !== -1 && bodyCloseIdx < closeParenIdx) {
-                                            extractSafeAmdSnippets(code.slice(bodyOpenIdx + 1, bodyCloseIdx), out);
-                                        }
-                                    }
-                                    i = closeParenIdx + 1;
-                                    prevSigChar = ')';
-                                    prevWord = '';
-                                    continue;
-                                }
-                                const callStartIdx = isWindowRequire
-                                    ? code.lastIndexOf('window', i)
-                                    : i;
-                                const callSnippet = code.slice(callStartIdx, closeParenIdx + 1);
-                                if (shouldRunSpaAmdCall(deps, callSnippet)) {
-                                    const pendingStmt = extractPrecedingJsPending(code, callStartIdx);
-                                    out.push({
-                                        deps,
-                                        code: pendingStmt ? `${pendingStmt}\n${callSnippet};` : `${callSnippet};`,
-                                    });
-                                }
-                                i = closeParenIdx + 1;
-                                prevSigChar = ')';
-                                prevWord = '';
-                                continue;
-                            }
-                        }
-                    }
-                }
+            const canBeRequire = ident.word === 'require' && (prevSigChar !== '.' || isWindowRequire);
+            const nextPos = canBeRequire
+                ? consumeRequireCallAt(code, i, ident.endIndex, isWindowRequire, out, extractSafeAmdSnippets)
+                : -1;
+            if (nextPos !== -1) {
+                i = nextPos;
+                prevSigChar = ')';
+                prevWord = '';
+                continue;
             }
-            prevWord = word;
-            prevSigChar = code[j - 1];
-            i = j;
+            prevWord = ident.word;
+            prevSigChar = code[ident.endIndex - 1];
+            i = ident.endIndex;
             continue;
         }
         prevSigChar = ch;
         prevWord = '';
         i++;
     }
+};
+
+/**
+ * Inspects a potential Y.use(...) call at offset i and records safe YUI snippets.
+ *
+ * @param {string} code Source string.
+ * @param {number} i Start offset of the 'Y' identifier.
+ * @param {number} identEnd End offset of the 'Y' identifier.
+ * @param {string[]} out Accumulator array of safe Y.use(...) statements.
+ * @return {number} Offset right after closing ')' or -1 if not a valid Y.use(...) call.
+ */
+const consumeYuiUseCallAt = (code, i, identEnd, out) => {
+    if (code.slice(identEnd, identEnd + 4) !== '.use') {
+        return -1;
+    }
+    const openParenIdx = skipWhitespaceAndComments(code, identEnd + 4);
+    if (openParenIdx >= code.length || code[openParenIdx] !== '(') {
+        return -1;
+    }
+    const closeParenIdx = findMatchingDelimiter(code, openParenIdx, '(', ')');
+    if (closeParenIdx === -1) {
+        return -1;
+    }
+    const mods = extractStringLiteralsFromRange(code, openParenIdx + 1, closeParenIdx, true);
+    const snippet = code.slice(i, closeParenIdx + 1);
+    const blocked = /quizaccess_triview|\bM\.cfg\s*=|moodle-mod_quiz/i.test(snippet) ||
+        mods.some((mod) => mod.indexOf('moodle-mod_quiz') === 0);
+    const allowed = !blocked && mods.some((mod) => (
+        SPA_ALLOWED_YUI_PREFIXES.some((prefix) => mod.indexOf(prefix) === 0)
+    ));
+    if (allowed) {
+        out.push(`${snippet};`);
+    }
+    return closeParenIdx + 1;
 };
 
 /**
@@ -1148,70 +1209,28 @@ const extractSafeYuiSnippets = (code, out) => {
     let prevWord = '';
 
     while (i < code.length) {
+        const trivia = skipJsTriviaOrLiteral(code, i, prevSigChar, prevWord);
+        if (trivia) {
+            i = trivia.nextIndex;
+            prevSigChar = trivia.prevSigChar;
+            prevWord = trivia.prevWord;
+            continue;
+        }
         const ch = code[i];
-        if (/\s/.test(ch)) {
-            i++;
-            continue;
-        }
-        if (ch === '\'' || ch === '"') {
-            i = skipQuotedString(code, i);
-            prevSigChar = ch;
-            prevWord = '';
-            continue;
-        }
-        if (ch === '`') {
-            i = skipTemplateLiteral(code, i);
-            prevSigChar = '`';
-            prevWord = '';
-            continue;
-        }
-        if (ch === '/' && code[i + 1] === '/') {
-            const nl = code.indexOf('\n', i + 2);
-            i = nl === -1 ? code.length : nl + 1;
-            continue;
-        }
-        if (ch === '/' && code[i + 1] === '*') {
-            const end = code.indexOf('*/', i + 2);
-            i = end === -1 ? code.length : end + 2;
-            continue;
-        }
-        if (ch === '/' && (SPA_REGEX_PREFIX_CHARS.has(prevSigChar) || SPA_REGEX_PREFIX_WORDS.has(prevWord))) {
-            i = skipRegexLiteral(code, i);
-            prevSigChar = '/';
-            prevWord = '';
-            continue;
-        }
         if (isJsIdentChar(ch)) {
-            let j = i + 1;
-            while (j < code.length && isJsIdentChar(code[j])) {
-                j++;
+            const ident = readJsIdent(code, i);
+            const nextPos = (ident.word === 'Y' && prevSigChar !== '.')
+                ? consumeYuiUseCallAt(code, i, ident.endIndex, out)
+                : -1;
+            if (nextPos !== -1) {
+                i = nextPos;
+                prevSigChar = ')';
+                prevWord = '';
+                continue;
             }
-            const word = code.slice(i, j);
-            if (word === 'Y' && prevSigChar !== '.' && code.slice(j, j + 4) === '.use') {
-                const openParenIdx = skipWhitespaceAndComments(code, j + 4);
-                if (openParenIdx < code.length && code[openParenIdx] === '(') {
-                    const closeParenIdx = findMatchingDelimiter(code, openParenIdx, '(', ')');
-                    if (closeParenIdx !== -1) {
-                        const mods = extractStringLiteralsFromRange(code, openParenIdx + 1, closeParenIdx, true);
-                        const snippet = code.slice(i, closeParenIdx + 1);
-                        const blocked = /quizaccess_triview|\bM\.cfg\s*=|moodle-mod_quiz/i.test(snippet) ||
-                            mods.some((mod) => mod.indexOf('moodle-mod_quiz') === 0);
-                        const allowed = !blocked && mods.some((mod) => (
-                            SPA_ALLOWED_YUI_PREFIXES.some((prefix) => mod.indexOf(prefix) === 0)
-                        ));
-                        if (allowed) {
-                            out.push(`${snippet};`);
-                        }
-                        i = closeParenIdx + 1;
-                        prevSigChar = ')';
-                        prevWord = '';
-                        continue;
-                    }
-                }
-            }
-            prevWord = word;
-            prevSigChar = code[j - 1];
-            i = j;
+            prevWord = ident.word;
+            prevSigChar = code[ident.endIndex - 1];
+            i = ident.endIndex;
             continue;
         }
         prevSigChar = ch;
@@ -1621,12 +1640,11 @@ const isTranslatorInjectedFont = (fontEl) => {
 };
 
 /**
- * Inspects the live DOM for active browser or extension translation artifacts.
+ * Inspects documentElement and body for active translation classes or attributes.
  *
- * @param {WeakSet} preexistingQtextFonts Baseline non-translator <font> nodes inside .que .qtext.
  * @return {{signal: string, detail: string}|null} Detected translation info or null if clean.
  */
-const detectActiveTranslationInDom = (preexistingQtextFonts) => {
+const detectRootTranslationArtifacts = () => {
     const roots = [document.documentElement, document.body];
     for (let i = 0; i < roots.length; i++) {
         const root = roots[i];
@@ -1643,7 +1661,15 @@ const detectActiveTranslationInDom = (preexistingQtextFonts) => {
             return {signal: 'root_immersive', detail: 'Immersive Translate'};
         }
     }
+    return null;
+};
 
+/**
+ * Inspects the DOM for injected browser translation extension nodes outside TriView's guard overlay.
+ *
+ * @return {{signal: string, detail: string}|null} Detected translation info or null if clean.
+ */
+const detectExtensionTranslationNodes = () => {
     const extNodes = document.querySelectorAll(TRANSLATE_EXTENSION_NODE_SELECTOR);
     for (let i = 0; i < extNodes.length; i++) {
         const node = extNodes[i];
@@ -1658,6 +1684,25 @@ const detectActiveTranslationInDom = (preexistingQtextFonts) => {
             return {signal: 'ext_immersive', detail: 'Immersive Translate'};
         }
         return {signal: 'ext_google', detail: 'Google Translate'};
+    }
+    return null;
+};
+
+/**
+ * Inspects the live DOM for active browser or extension translation artifacts.
+ *
+ * @param {WeakSet} preexistingQtextFonts Baseline non-translator <font> nodes inside .que .qtext.
+ * @return {{signal: string, detail: string}|null} Detected translation info or null if clean.
+ */
+const detectActiveTranslationInDom = (preexistingQtextFonts) => {
+    const rootMatch = detectRootTranslationArtifacts();
+    if (rootMatch) {
+        return rootMatch;
+    }
+
+    const extMatch = detectExtensionTranslationNodes();
+    if (extMatch) {
+        return extMatch;
     }
 
     const attrNodes = document.querySelectorAll(TRANSLATE_SUBTREE_ATTR_SELECTOR);
@@ -1687,6 +1732,43 @@ const detectActiveTranslationInDom = (preexistingQtextFonts) => {
 };
 
 /**
+ * Determines whether the current session runs under mobile fallback mode without screen capture.
+ *
+ * @param {Object} config Raw configuration passed from PHP.
+ * @param {boolean} reqScreen Whether screen sharing is configured for the quiz.
+ * @param {boolean} canUseMobileFallback Whether the user/quiz allows mobile contingency.
+ * @param {boolean} isMobileDevice Whether the current device is mobile or tablet.
+ * @return {boolean}
+ */
+const resolveInitialMobileFallback = (config, reqScreen, canUseMobileFallback, isMobileDevice) => {
+    const hasDisplayMedia = Boolean(
+        navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function'
+    );
+    return canUseMobileFallback && (
+        Boolean(config.isfallbackmobile) ||
+        (reqScreen && isMobileDevice && !hasDisplayMedia)
+    );
+};
+
+/**
+ * Resolves the initial lock overlay message based on required monitoring sources.
+ *
+ * @param {boolean} reqScreenEffective Whether full screen share is actively required.
+ * @param {boolean} initialSidecamOk Whether the mobile sidecam is already verified.
+ * @param {Object} strings Localized UI strings map.
+ * @return {string}
+ */
+const resolveInitialLockReason = (reqScreenEffective, initialSidecamOk, strings) => {
+    if (reqScreenEffective) {
+        return strings.screenPrompt || 'Please share your entire monitor to begin answering the exam.';
+    }
+    if (!initialSidecamOk) {
+        return strings.lockMessageHeartbeat || 'Mobile side camera heartbeat timed out.';
+    }
+    return '';
+};
+
+/**
  * Normalizes server-provided attempt guard configuration flags and defaults.
  *
  * @param {Object} config Raw configuration passed from PHP.
@@ -1702,12 +1784,8 @@ const parseGuardConfig = (config) => {
     const reqNoTranslate = config.reqnotranslate !== undefined ? Boolean(config.reqnotranslate) : true;
     const canUseMobileFallback = Boolean(config.canusemobilefallback);
     const isMobileDevice = isMobileOrTabletDevice();
-    const hasDisplayMedia = Boolean(
-        navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function'
-    );
-    const initialFallbackMobile = canUseMobileFallback && (
-        Boolean(config.isfallbackmobile) ||
-        (reqScreen && isMobileDevice && !hasDisplayMedia)
+    const initialFallbackMobile = resolveInitialMobileFallback(
+        config, reqScreen, canUseMobileFallback, isMobileDevice
     );
     const reqScreenEffective = reqScreen && !initialFallbackMobile;
     const audioSensitivity = Object.prototype.hasOwnProperty.call(AUDIO_THRESHOLDS, config.audiosensitivity)
@@ -1715,13 +1793,7 @@ const parseGuardConfig = (config) => {
         : 'medium';
     const strings = config.strings || {};
     const initialSidecamOk = !reqSidecam || Boolean(config.sidecampaired);
-
-    let initialLockReason = '';
-    if (reqScreenEffective) {
-        initialLockReason = strings.screenPrompt || 'Please share your entire monitor to begin answering the exam.';
-    } else if (!initialSidecamOk) {
-        initialLockReason = strings.lockMessageHeartbeat || 'Mobile side camera heartbeat timed out.';
-    }
+    const initialLockReason = resolveInitialLockReason(reqScreenEffective, initialSidecamOk, strings);
 
     return {
         cmid: Number(config.cmid) || 0,
@@ -3554,6 +3626,67 @@ export const init = (config) => {
             if (document.body) {
                 rootAttrObserver.observe(document.body, rootAttrOptions);
 
+                const isInsideGuardRoot = (node) => Boolean(
+                    node &&
+                    node.nodeType === 1 &&
+                    typeof node.closest === 'function' &&
+                    node.closest('#quizaccess-triview-guard-root')
+                );
+
+                const hasQuizFormOrEditorNode = (node) => Boolean(
+                    node.tagName === 'IFRAME' ||
+                    (typeof node.matches === 'function' &&
+                        node.matches('.que, textarea, input, .tox-tinymce, .editor_atto')) ||
+                    (typeof node.querySelector === 'function' &&
+                        node.querySelector('iframe, .que, textarea, input, .tox-tinymce, .editor_atto'))
+                );
+
+                const inspectAddedMutationNodes = (addedNodes) => {
+                    let shouldCheckTranslate = false;
+                    let foundNewFormNodes = false;
+                    if (!addedNodes || !addedNodes.length) {
+                        return {shouldCheckTranslate, foundNewFormNodes};
+                    }
+                    for (let j = 0; j < addedNodes.length; j++) {
+                        const node = addedNodes[j];
+                        if (!node || node.nodeType !== 1 || isInsideGuardRoot(node)) {
+                            continue;
+                        }
+                        shouldCheckTranslate = true;
+                        if (hasQuizFormOrEditorNode(node)) {
+                            foundNewFormNodes = true;
+                        }
+                    }
+                    return {shouldCheckTranslate, foundNewFormNodes};
+                };
+
+                const analyzeTranslateMutation = (mutation) => {
+                    if (isInsideGuardRoot(mutation.target)) {
+                        return {shouldCheckTranslate: false, foundNewFormNodes: false};
+                    }
+                    if (mutation.type === 'attributes') {
+                        const checkAttr = Boolean(
+                            mutation.target &&
+                            mutation.target.nodeType === 1 &&
+                            !isExcludedFromTranslationDetection(mutation.target)
+                        );
+                        return {shouldCheckTranslate: checkAttr, foundNewFormNodes: false};
+                    }
+                    if (mutation.type !== 'childList') {
+                        return {shouldCheckTranslate: false, foundNewFormNodes: false};
+                    }
+                    const addedInfo = inspectAddedMutationNodes(mutation.addedNodes);
+                    const removedWhileAlert = Boolean(
+                        state.translateAlertOpen &&
+                        mutation.removedNodes &&
+                        mutation.removedNodes.length
+                    );
+                    return {
+                        shouldCheckTranslate: addedInfo.shouldCheckTranslate || removedWhileAlert,
+                        foundNewFormNodes: addedInfo.foundNewFormNodes,
+                    };
+                };
+
                 domTranslateObserver = new window.MutationObserver((mutations) => {
                     if (applyingNoTranslate || state.destroyed || state.spaNavigating) {
                         return;
@@ -3562,47 +3695,12 @@ export const init = (config) => {
                     let foundNewFormNodes = false;
 
                     for (let i = 0; i < mutations.length; i++) {
-                        const mutation = mutations[i];
-                        const target = mutation.target;
-                        if (
-                            target &&
-                            target.nodeType === 1 &&
-                            typeof target.closest === 'function' &&
-                            target.closest('#quizaccess-triview-guard-root')
-                        ) {
-                            continue;
+                        const result = analyzeTranslateMutation(mutations[i]);
+                        if (result.shouldCheckTranslate) {
+                            shouldCheckTranslate = true;
                         }
-                        if (mutation.type === 'attributes') {
-                            if (target && target.nodeType === 1 && !isExcludedFromTranslationDetection(target)) {
-                                shouldCheckTranslate = true;
-                            }
-                            continue;
-                        }
-                        if (mutation.type === 'childList') {
-                            if (mutation.addedNodes && mutation.addedNodes.length) {
-                                for (let j = 0; j < mutation.addedNodes.length; j++) {
-                                    const node = mutation.addedNodes[j];
-                                    if (!node || node.nodeType !== 1) {
-                                        continue;
-                                    }
-                                    if (typeof node.closest === 'function' && node.closest('#quizaccess-triview-guard-root')) {
-                                        continue;
-                                    }
-                                    shouldCheckTranslate = true;
-                                    if (
-                                        node.tagName === 'IFRAME' ||
-                                        (typeof node.matches === 'function' &&
-                                            node.matches('.que, textarea, input, .tox-tinymce, .editor_atto')) ||
-                                        (typeof node.querySelector === 'function' &&
-                                            node.querySelector('iframe, .que, textarea, input, .tox-tinymce, .editor_atto'))
-                                    ) {
-                                        foundNewFormNodes = true;
-                                    }
-                                }
-                            }
-                            if (state.translateAlertOpen && mutation.removedNodes && mutation.removedNodes.length) {
-                                shouldCheckTranslate = true;
-                            }
+                        if (result.foundNewFormNodes) {
+                            foundNewFormNodes = true;
                         }
                     }
 
@@ -3725,25 +3823,24 @@ export const init = (config) => {
         }
     };
 
-    const syncOverlayLockDetails = (isFocusAlert, isFocusOnlyAlert, isTranslateAlert, isTranslateOnlyAlert) => {
-        if (lockMsgEl) {
-            let msgText = '';
-            if (isTranslateOnlyAlert) {
-                msgText = strings.translateAlertMessage || (
-                    'Automatic browser or extension translation is not permitted during this exam. ' +
-                    'Disable the translator for this site to continue.'
-                );
-            } else if (isFocusOnlyAlert) {
-                msgText = state.focusLockMessage || strings.focusAlertMessage || '';
-            } else {
-                const translateFallback = isTranslateAlert ? (strings.translateAlertMessage || '') : '';
-                const focusFallback = isFocusAlert ? state.focusLockMessage : '';
-                msgText = state.lockReason || translateFallback || focusFallback || strings.screenPrompt || '';
-            }
-            lockMsgEl.textContent = msgText;
+    const resolveOverlayLockMessage = (isFocusAlert, isFocusOnlyAlert, isTranslateAlert, isTranslateOnlyAlert) => {
+        if (isTranslateOnlyAlert) {
+            return strings.translateAlertMessage || (
+                'Automatic browser or extension translation is not permitted during this exam. ' +
+                'Disable the translator for this site to continue.'
+            );
         }
+        if (isFocusOnlyAlert) {
+            return state.focusLockMessage || strings.focusAlertMessage || '';
+        }
+        const translateFallback = isTranslateAlert ? (strings.translateAlertMessage || '') : '';
+        const focusFallback = isFocusAlert ? state.focusLockMessage : '';
+        return state.lockReason || translateFallback || focusFallback || strings.screenPrompt || '';
+    };
+
+    const syncOverlayFocusSection = (showFocusAlert) => {
         if (focusBoxEl && focusCountEl) {
-            if (isFocusAlert) {
+            if (showFocusAlert) {
                 focusCountEl.textContent = (strings.focusAlertCount || 'Exits detected in this attempt: {count}')
                     .replace('{count}', String(state.focusLossCount));
                 focusBoxEl.classList.remove('quizaccess-triview-hidden');
@@ -3753,10 +3850,13 @@ export const init = (config) => {
             }
         }
         if (focusAckBtn) {
-            focusAckBtn.classList.toggle('quizaccess-triview-hidden', !isFocusAlert);
+            focusAckBtn.classList.toggle('quizaccess-triview-hidden', !showFocusAlert);
         }
+    };
+
+    const syncOverlayTranslateSection = (showTranslateAlert) => {
         if (translateBoxEl && translateDetailEl) {
-            if (isTranslateAlert) {
+            if (showTranslateAlert) {
                 const countText = (strings.translateAlertCount || 'Translation events detected in this attempt: {count}')
                     .replace('{count}', String(state.translateCount));
                 translateDetailEl.textContent = state.translateDetectedDetail
@@ -3769,8 +3869,18 @@ export const init = (config) => {
             }
         }
         if (translateReloadBtn) {
-            translateReloadBtn.classList.toggle('quizaccess-triview-hidden', !isTranslateAlert);
+            translateReloadBtn.classList.toggle('quizaccess-triview-hidden', !showTranslateAlert);
         }
+    };
+
+    const syncOverlayLockDetails = (isFocusAlert, isFocusOnlyAlert, isTranslateAlert, isTranslateOnlyAlert) => {
+        if (lockMsgEl) {
+            lockMsgEl.textContent = resolveOverlayLockMessage(
+                isFocusAlert, isFocusOnlyAlert, isTranslateAlert, isTranslateOnlyAlert
+            );
+        }
+        syncOverlayFocusSection(isFocusAlert);
+        syncOverlayTranslateSection(isTranslateAlert);
     };
 
     syncOverlayUI = () => {
@@ -3789,20 +3899,8 @@ export const init = (config) => {
         syncOverlayActionControls(allOk);
 
         if (allOk) {
-            if (focusBoxEl && focusCountEl) {
-                focusCountEl.textContent = '';
-                focusBoxEl.classList.add('quizaccess-triview-hidden');
-            }
-            if (focusAckBtn) {
-                focusAckBtn.classList.add('quizaccess-triview-hidden');
-            }
-            if (translateBoxEl && translateDetailEl) {
-                translateDetailEl.textContent = '';
-                translateBoxEl.classList.add('quizaccess-triview-hidden');
-            }
-            if (translateReloadBtn) {
-                translateReloadBtn.classList.add('quizaccess-triview-hidden');
-            }
+            syncOverlayFocusSection(false);
+            syncOverlayTranslateSection(false);
             overlayEl.classList.add('quizaccess-triview-hidden');
             return;
         }
@@ -5110,6 +5208,103 @@ export const init = (config) => {
         });
     };
 
+    const rebindQuizAutosave = () => {
+        if (!window.M || !window.M.mod_quiz || !window.M.mod_quiz.autosave) {
+            return;
+        }
+        const autosave = window.M.mod_quiz.autosave;
+        try {
+            if (autosave.delay_timer) {
+                window.clearTimeout(autosave.delay_timer);
+                // eslint-disable-next-line camelcase
+                autosave.delay_timer = null;
+            }
+            autosave.dirty = false;
+            // eslint-disable-next-line camelcase
+            autosave.hidden_field_values = {};
+            if (typeof autosave.save_hidden_field_values === 'function') {
+                autosave.save_hidden_field_values();
+            }
+            if (!autosave.editor_change_handler && typeof autosave.init_tinymce === 'function') {
+                autosave.init_tinymce(autosave.TINYMCE_DETECTION_REPEATS || 10);
+            }
+        } catch (err) {
+            // Ignore autosave sync warnings.
+        }
+    };
+
+    const rebindQuestionFlags = () => {
+        if (
+            !window.Y ||
+            typeof window.Y.all !== 'function' ||
+            !window.M ||
+            !window.M.core_question_flags ||
+            !window.M.core_question_flags.flagattributes ||
+            typeof window.M.core_question_flags.update_flag !== 'function'
+        ) {
+            return;
+        }
+        try {
+            window.Y.all('#responseform div.questionflag.editable').each((flagdiv) => {
+                const checkbox = flagdiv.one('input[type=checkbox]');
+                if (!checkbox) {
+                    return;
+                }
+                const input = window.Y.Node.create('<input type="hidden" class="questionflagvalue" />');
+                input.set('id', checkbox.get('id'));
+                input.set('name', checkbox.get('name'));
+                input.set('value', checkbox.get('checked') ? 1 : 0);
+                const ariaPressed = checkbox.get('checked') ? 'true' : 'false';
+                const toggle = window.Y.Node.create(
+                    `<a tabindex="0" class="aabtn" role="button" aria-pressed="${ariaPressed}">.</a>`
+                );
+                window.M.core_question_flags.update_flag(input, toggle);
+                checkbox.remove();
+                const label = flagdiv.one('label');
+                if (label) {
+                    label.remove();
+                }
+                flagdiv.append(input);
+                flagdiv.append(toggle);
+            });
+        } catch (err) {
+            // Ignore question flag rebind warnings.
+        }
+    };
+
+    const rebindFormChangeChecker = (form) => {
+        if (typeof window.require !== 'function') {
+            return;
+        }
+        try {
+            window.require(['core_form/changechecker'], (FormChangeChecker) => {
+                if (FormChangeChecker && typeof FormChangeChecker.resetFormDirtyState === 'function') {
+                    FormChangeChecker.resetFormDirtyState(form);
+                }
+                if (FormChangeChecker && typeof FormChangeChecker.watchFormById === 'function') {
+                    FormChangeChecker.watchFormById('responseform');
+                }
+            });
+        } catch (err) {
+            // Ignore changechecker rebind warnings.
+        }
+    };
+
+    const rebindMathJax = (form) => {
+        if (!window.MathJax) {
+            return;
+        }
+        try {
+            if (typeof window.MathJax.typesetPromise === 'function') {
+                window.MathJax.typesetPromise([form]).catch(() => null);
+            } else if (window.MathJax.Hub && typeof window.MathJax.Hub.Queue === 'function') {
+                window.MathJax.Hub.Queue(['Typeset', window.MathJax.Hub, form]);
+            }
+        } catch (err) {
+            // Ignore MathJax warnings.
+        }
+    };
+
     const rebindMoodleQuestionHooks = (form) => {
         if (!form) {
             return;
@@ -5118,90 +5313,10 @@ export const init = (config) => {
         form.setAttribute('autocomplete', 'off');
         form.querySelectorAll('.questionflagsavebutton').forEach((btn) => btn.remove());
 
-        if (window.M && window.M.mod_quiz && window.M.mod_quiz.autosave) {
-            const autosave = window.M.mod_quiz.autosave;
-            try {
-                if (autosave.delay_timer) {
-                    window.clearTimeout(autosave.delay_timer);
-                    // eslint-disable-next-line camelcase
-                    autosave.delay_timer = null;
-                }
-                autosave.dirty = false;
-                // eslint-disable-next-line camelcase
-                autosave.hidden_field_values = {};
-                if (typeof autosave.save_hidden_field_values === 'function') {
-                    autosave.save_hidden_field_values();
-                }
-                if (!autosave.editor_change_handler && typeof autosave.init_tinymce === 'function') {
-                    autosave.init_tinymce(autosave.TINYMCE_DETECTION_REPEATS || 10);
-                }
-            } catch (err) {
-                // Ignore autosave sync warnings.
-            }
-        }
-
-        if (
-            window.Y &&
-            typeof window.Y.all === 'function' &&
-            window.M &&
-            window.M.core_question_flags &&
-            window.M.core_question_flags.flagattributes &&
-            typeof window.M.core_question_flags.update_flag === 'function'
-        ) {
-            try {
-                window.Y.all('#responseform div.questionflag.editable').each((flagdiv) => {
-                    const checkbox = flagdiv.one('input[type=checkbox]');
-                    if (!checkbox) {
-                        return;
-                    }
-                    const input = window.Y.Node.create('<input type="hidden" class="questionflagvalue" />');
-                    input.set('id', checkbox.get('id'));
-                    input.set('name', checkbox.get('name'));
-                    input.set('value', checkbox.get('checked') ? 1 : 0);
-                    const ariaPressed = checkbox.get('checked') ? 'true' : 'false';
-                    const toggle = window.Y.Node.create(
-                        `<a tabindex="0" class="aabtn" role="button" aria-pressed="${ariaPressed}">.</a>`
-                    );
-                    window.M.core_question_flags.update_flag(input, toggle);
-                    checkbox.remove();
-                    const label = flagdiv.one('label');
-                    if (label) {
-                        label.remove();
-                    }
-                    flagdiv.append(input);
-                    flagdiv.append(toggle);
-                });
-            } catch (err) {
-                // Ignore question flag rebind warnings.
-            }
-        }
-
-        if (typeof window.require === 'function') {
-            try {
-                window.require(['core_form/changechecker'], (FormChangeChecker) => {
-                    if (FormChangeChecker && typeof FormChangeChecker.resetFormDirtyState === 'function') {
-                        FormChangeChecker.resetFormDirtyState(form);
-                    }
-                    if (FormChangeChecker && typeof FormChangeChecker.watchFormById === 'function') {
-                        FormChangeChecker.watchFormById('responseform');
-                    }
-                });
-            } catch (err) {
-                // Ignore changechecker rebind warnings.
-            }
-        }
-
-        if (window.MathJax) {
-            try {
-                if (typeof window.MathJax.typesetPromise === 'function') {
-                    window.MathJax.typesetPromise([form]).catch(() => null);
-                } else if (window.MathJax.Hub && typeof window.MathJax.Hub.Queue === 'function') {
-                    window.MathJax.Hub.Queue(['Typeset', window.MathJax.Hub, form]);
-                }
-            } catch (err) {
-                // Ignore MathJax warnings.
-            }
-        }
+        rebindQuizAutosave();
+        rebindQuestionFlags();
+        rebindFormChangeChecker(form);
+        rebindMathJax(form);
     };
 
     const swapAttemptFromHtml = (html, targetUrl, pushHistory) => {

@@ -54,7 +54,7 @@ const initThumbnailLoader = (root) => {
     const thumbImgs = Array.from(root.querySelectorAll('img.quizaccess-triview-thumb-img[data-src]'));
     if (thumbImgs.length === 0) {
         return {
-            retryTrigger: () => {},
+            retryTrigger: () => undefined,
         };
     }
 
@@ -63,7 +63,7 @@ const initThumbnailLoader = (root) => {
     const itemsByBtn = new WeakMap();
     let activeCount = 0;
     let observer = null;
-    let pumpQueue = () => {};
+    let pumpQueue = () => undefined;
 
     const dequeueNext = () => {
         if (queue.length === 0) {
@@ -179,7 +179,10 @@ const initThumbnailLoader = (root) => {
     };
 
     pumpQueue = () => {
-        while (activeCount < THUMB_MAX_CONCURRENT && queue.length > 0) {
+        while (queue.length > 0) {
+            if (activeCount >= THUMB_MAX_CONCURRENT) {
+                break;
+            }
             const nextItem = dequeueNext();
             if (!nextItem) {
                 break;
@@ -212,7 +215,7 @@ const initThumbnailLoader = (root) => {
 
     if (items.length === 0) {
         return {
-            retryTrigger: () => {},
+            retryTrigger: () => undefined,
         };
     }
 
@@ -518,61 +521,38 @@ export const init = () => {
         preloader.src = url;
     };
 
-    const showAtIndex = (idx) => {
-        if (idx < 0 || idx >= galleryItems.length) {
-            return;
-        }
-        const trigger = galleryItems[idx];
-        const baseUrl = trigger.dataset.imgUrl || '';
-        const preferredUrl = trigger.dataset.loadedUrl || baseUrl;
-        if (!baseUrl) {
-            return;
-        }
-
-        currentIndex = idx;
-        const student = trigger.dataset.student || '';
-        const angle = trigger.dataset.angle || '';
-        const time = trigger.dataset.time || '';
-        const sessionId = trigger.dataset.sessionid || '';
-        const attemptId = trigger.dataset.attemptid || '';
-        const notes = trigger.dataset.notes || '';
-        const isIncident = trigger.dataset.isIncident === '1';
-
-        imgEl.alt = angle ? `${captureAltBase} — ${angle}` : captureAltBase;
-        loadLightboxImage(trigger, baseUrl, preferredUrl);
-
+    const updateLightboxDetails = (details) => {
         if (titleEl) {
-            titleEl.textContent = `${student} — ${angle}`;
+            titleEl.textContent = `${details.student} — ${details.angle}`;
         }
-
         if (incidentBadgeEl) {
-            incidentBadgeEl.classList.toggle('quizaccess-triview-hidden', !isIncident);
+            incidentBadgeEl.classList.toggle('quizaccess-triview-hidden', !details.isIncident);
         }
-
         if (metaEl) {
             const parts = [];
-            if (time) {
-                parts.push(time);
+            if (details.time) {
+                parts.push(details.time);
             }
-            if (sessionId) {
-                parts.push(`#${sessionId}`);
+            if (details.sessionId) {
+                parts.push(`#${details.sessionId}`);
             }
-            if (attemptId) {
-                parts.push(`${attemptLabel} ${attemptId}`);
+            if (details.attemptId) {
+                parts.push(`${attemptLabel} ${details.attemptId}`);
             }
             metaEl.textContent = parts.join(' · ');
         }
-
         if (notesEl) {
-            if (notes) {
-                notesEl.textContent = notes;
+            if (details.notes) {
+                notesEl.textContent = details.notes;
                 notesEl.classList.remove('quizaccess-triview-hidden');
             } else {
                 notesEl.textContent = '';
                 notesEl.classList.add('quizaccess-triview-hidden');
             }
         }
+    };
 
+    const updateLightboxNav = (idx) => {
         const positionText = `${idx + 1} / ${galleryItems.length}`;
         counterEls.forEach((el) => {
             el.textContent = positionText;
@@ -588,6 +568,34 @@ export const init = () => {
             btn.disabled = atEnd;
             btn.setAttribute('aria-disabled', atEnd ? 'true' : 'false');
         });
+    };
+
+    const showAtIndex = (idx) => {
+        if (idx < 0 || idx >= galleryItems.length) {
+            return;
+        }
+        const trigger = galleryItems[idx];
+        const baseUrl = trigger.dataset.imgUrl || '';
+        const preferredUrl = trigger.dataset.loadedUrl || baseUrl;
+        if (!baseUrl) {
+            return;
+        }
+
+        currentIndex = idx;
+        const angle = trigger.dataset.angle || '';
+        imgEl.alt = angle ? `${captureAltBase} — ${angle}` : captureAltBase;
+        loadLightboxImage(trigger, baseUrl, preferredUrl);
+
+        updateLightboxDetails({
+            student: trigger.dataset.student || '',
+            angle,
+            time: trigger.dataset.time || '',
+            sessionId: trigger.dataset.sessionid || '',
+            attemptId: trigger.dataset.attemptid || '',
+            notes: trigger.dataset.notes || '',
+            isIncident: trigger.dataset.isIncident === '1',
+        });
+        updateLightboxNav(idx);
 
         preloadIndex(idx + 1);
         preloadIndex(idx - 1);

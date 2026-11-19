@@ -24,8 +24,6 @@
 
 namespace quizaccess_triview\local;
 
-defined('MOODLE_INTERNAL') || die();
-
 /**
  * Generates local SVG QR codes without external API calls or third-party Composer dependencies.
  */

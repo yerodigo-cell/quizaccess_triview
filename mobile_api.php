@@ -172,6 +172,7 @@ switch ($action) {
             'mobilepaired' => false,
             'timemodified' => $now,
         ]);
+        break;
 
     case 'pair_test':
         $binary = quizaccess_triview_extract_webp_binary($jsonbody);
@@ -220,6 +221,7 @@ switch ($action) {
             'captureid' => (int) $cap->id,
             'fileid' => (int) $cap->fileid,
         ]);
+        break;
 
     case 'heartbeat':
         if (!$cameraactive) {
@@ -264,6 +266,7 @@ switch ($action) {
             'lastheartbeat' => $now,
             'shotinterval' => (int) $cfg->shotinterval,
         ]);
+        break;
 
     case 'capture':
         if (
@@ -320,6 +323,7 @@ switch ($action) {
             'captureid' => (int) $cap->id,
             'fileid' => (int) $cap->fileid,
         ]);
+        break;
 
     default:
         quizaccess_triview_mobile_json(400, [
@@ -327,4 +331,5 @@ switch ($action) {
             'error' => 'invalid_action',
             'message' => 'Unsupported action.',
         ]);
+        break;
 }

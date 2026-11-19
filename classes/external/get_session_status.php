@@ -24,8 +24,6 @@
 
 namespace quizaccess_triview\external;
 
-defined('MOODLE_INTERNAL') || die();
-
 use core_external\external_api;
 use core_external\external_function_parameters;
 use core_external\external_single_structure;
@@ -63,7 +61,7 @@ class get_session_status extends external_api {
             'sessionid' => $sessionid,
         ]);
 
-        list($course, $cm) = get_course_and_cm_from_cmid($params['cmid'], 'quiz');
+        [$course, $cm] = get_course_and_cm_from_cmid($params['cmid'], 'quiz');
         $context = \context_module::instance($cm->id);
         self::validate_context($context);
 

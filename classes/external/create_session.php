@@ -24,8 +24,6 @@
 
 namespace quizaccess_triview\external;
 
-defined('MOODLE_INTERNAL') || die();
-
 use core_external\external_api;
 use core_external\external_function_parameters;
 use core_external\external_single_structure;
@@ -103,7 +101,7 @@ class create_session extends external_api {
             'isfallbackmobile' => $isfallbackmobile,
         ]);
 
-        list($course, $cm) = get_course_and_cm_from_cmid($params['cmid'], 'quiz');
+        [$course, $cm] = get_course_and_cm_from_cmid($params['cmid'], 'quiz');
         $context = \context_module::instance($cm->id);
         self::validate_context($context);
 
@@ -186,7 +184,11 @@ class create_session extends external_api {
             'status' => new external_value(PARAM_ALPHA, 'Session status'),
             'consentaccepted' => new external_value(PARAM_BOOL, 'Whether privacy consent was accepted'),
             'mobilepaired' => new external_value(PARAM_BOOL, 'Whether mobile side camera completed test capture'),
-            'isfallbackmobile' => new external_value(PARAM_BOOL, 'Whether mobile fallback mode is active for this session', VALUE_OPTIONAL),
+            'isfallbackmobile' => new external_value(
+                PARAM_BOOL,
+                'Whether mobile fallback mode is active for this session',
+                VALUE_OPTIONAL
+            ),
             'heartbeatfresh' => new external_value(PARAM_BOOL, 'Whether mobile heartbeat is within tolerance'),
             'tokenexpires' => new external_value(PARAM_INT, 'Token expiration Unix timestamp'),
             'qrsvg' => new external_value(PARAM_RAW, 'Inline SVG QR code markup (empty if reused without rotation)'),

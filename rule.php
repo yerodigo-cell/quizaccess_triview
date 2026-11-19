@@ -22,8 +22,6 @@
  * @license     http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-defined('MOODLE_INTERNAL') || die();
-
 use mod_quiz\form\preflight_check_form;
 use mod_quiz\local\access_rule_base;
 use mod_quiz\quiz_settings;
@@ -165,7 +163,7 @@ class quizaccess_triview extends access_rule_base {
         );
         $elindex = $mform->_elementIndex['triview_mobileusers'] ?? null;
         if ($elindex !== null && class_exists('\MoodleQuickForm_autocomplete')) {
-            $replacement = new class(
+            $replacement = new class (
                 'triview_mobileusers',
                 get_string('mobileusers', 'quizaccess_triview'),
                 $useroptions,
@@ -177,7 +175,7 @@ class quizaccess_triview extends access_rule_base {
                  * @param mixed $value JSON string, integer array, or scalar selection value.
                  * @return bool
                  */
-                public function setValue($value) {
+                public function setValue($value) { // phpcs:ignore moodle.NamingConventions.ValidFunctionName.LowercaseMethod
                     if (is_string($value)) {
                         $trimmed = trim($value);
                         if ($trimmed === '' || $trimmed[0] === '[') {
@@ -442,7 +440,7 @@ class quizaccess_triview extends access_rule_base {
         $context = $this->quizobj->get_context();
         if (has_capability('quizaccess/triview:viewreport', $context)) {
             $quizid = (int) $this->quiz->id;
-            list($nonorphansql, $nonorphanparams) = session_manager::non_orphan_session_sql('s', 'descstpre');
+            [$nonorphansql, $nonorphanparams] = session_manager::non_orphan_session_sql('s', 'descstpre');
             $sessionscount = (int) $DB->count_records_sql(
                 "SELECT COUNT(s.id)
                    FROM {quizaccess_triview_ses} s
@@ -491,11 +489,13 @@ class quizaccess_triview extends access_rule_base {
         }
 
         if (!empty($attemptid)) {
-            if (session_manager::has_active_session_for_attempt(
-                (int) $this->quiz->id,
-                (int) $USER->id,
-                (int) $attemptid
-            )) {
+            if (
+                session_manager::has_active_session_for_attempt(
+                    (int) $this->quiz->id,
+                    (int) $USER->id,
+                    (int) $attemptid
+                )
+            ) {
                 return false;
             }
         } else if (!$this->quizobj->is_preview_user()) {

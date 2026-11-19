@@ -24,8 +24,6 @@
 
 namespace quizaccess_triview\task;
 
-defined('MOODLE_INTERNAL') || die();
-
 use quizaccess_triview\local\session_manager;
 
 /**
@@ -143,7 +141,7 @@ class purge_captures_task extends \core\task\scheduled_task {
 
         $contextcache = [];
         foreach (array_chunk($stalepreflight, self::BATCH_SIZE) as $chunk) {
-            $chunkids = array_map(static function(\stdClass $rec): int {
+            $chunkids = array_map(static function (\stdClass $rec): int {
                 return (int) $rec->id;
             }, $chunk);
             $caps = $DB->get_records_list('quizaccess_triview_cap', 'sessionid', $chunkids, '', 'id, fileid');

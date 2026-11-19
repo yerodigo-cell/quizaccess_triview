@@ -24,8 +24,6 @@
 
 namespace quizaccess_triview\privacy;
 
-defined('MOODLE_INTERNAL') || die();
-
 use core_privacy\local\metadata\collection;
 use core_privacy\local\request\approved_contextlist;
 use core_privacy\local\request\approved_userlist;
@@ -40,9 +38,8 @@ use quizaccess_triview\local\session_manager;
  */
 class provider implements
     \core_privacy\local\metadata\provider,
-    \core_privacy\local\request\plugin\provider,
-    \core_privacy\local\request\core_userlist_provider {
-
+    \core_privacy\local\request\core_userlist_provider,
+    \core_privacy\local\request\plugin\provider {
     /**
      * Returns metadata about personal data stored by quizaccess_triview.
      *
@@ -144,7 +141,7 @@ class provider implements
             }
         }
         if (!empty($cfgquizids)) {
-            list($quizsql, $quizparams) = $DB->get_in_or_equal(
+            [$quizsql, $quizparams] = $DB->get_in_or_equal(
                 array_values(array_unique($cfgquizids)),
                 SQL_PARAMS_NAMED,
                 'cfgq'
@@ -411,7 +408,7 @@ class provider implements
         }
 
         $quizid = (int) $cm->instance;
-        list($usersql, $userparams) = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED, 'usr');
+        [$usersql, $userparams] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED, 'usr');
         $params = array_merge(['quizid' => $quizid], $userparams);
 
         $sessionids = $DB->get_fieldset_select(
@@ -457,7 +454,7 @@ class provider implements
             $remaining = [];
         } else {
             $removelookup = array_flip(array_map('intval', $removeuserids));
-            $remaining = array_values(array_filter($currentids, static function(int $uid) use ($removelookup): bool {
+            $remaining = array_values(array_filter($currentids, static function (int $uid) use ($removelookup): bool {
                 return !isset($removelookup[$uid]);
             }));
         }

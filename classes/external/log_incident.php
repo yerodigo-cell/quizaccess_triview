@@ -24,8 +24,6 @@
 
 namespace quizaccess_triview\external;
 
-defined('MOODLE_INTERNAL') || die();
-
 use core_external\external_api;
 use core_external\external_function_parameters;
 use core_external\external_single_structure;
@@ -45,7 +43,10 @@ class log_incident extends external_api {
         return new external_function_parameters([
             'cmid' => new external_value(PARAM_INT, 'Course module ID of the quiz.'),
             'sessionid' => new external_value(PARAM_INT, 'TriView session ID.'),
-            'sourcetype' => new external_value(PARAM_ALPHA, 'Affected source: webcam, sidecam, screen, audio, focus, or clipboard.'),
+            'sourcetype' => new external_value(
+                PARAM_ALPHA,
+                'Affected source: webcam, sidecam, screen, audio, focus, or clipboard.'
+            ),
             'eventtype' => new external_value(PARAM_ALPHANUMEXT, 'Incident or recovery event identifier.'),
             'notes' => new external_value(PARAM_TEXT, 'Optional diagnostic notes.', VALUE_DEFAULT, ''),
             'incidentflag' => new external_value(PARAM_BOOL, 'True for incident, false for recovery.', VALUE_DEFAULT, true),
@@ -86,7 +87,7 @@ class log_incident extends external_api {
             'attemptid' => $attemptid,
         ]);
 
-        list($course, $cm) = get_course_and_cm_from_cmid($params['cmid'], 'quiz');
+        [$course, $cm] = get_course_and_cm_from_cmid($params['cmid'], 'quiz');
         $context = \context_module::instance($cm->id);
         self::validate_context($context);
 

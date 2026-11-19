@@ -24,8 +24,6 @@
 
 namespace quizaccess_triview\local;
 
-defined('MOODLE_INTERNAL') || die();
-
 /**
  * Coordinates proctoring sessions, SHA-256 mobile tokens, and file storage.
  */
@@ -780,7 +778,7 @@ class session_manager {
                 return $pairedsession;
             }
 
-            list($course, $cm) = get_course_and_cm_from_instance($quizid, 'quiz');
+            [$course, $cm] = get_course_and_cm_from_instance($quizid, 'quiz');
             $context = \context_module::instance($cm->id);
             $fs = get_file_storage();
             $pairedfiles = $fs->get_area_files(
@@ -958,10 +956,12 @@ class session_manager {
         if ((int) $session->consenttime <= 0) {
             $session->consenttime = $now;
         }
-        if ((int) $session->mobilepaired === 1 && (
-            (int) $session->id === $sessionid ||
-            ((int) $session->lastheartbeat > 0 && ($now - (int) $session->lastheartbeat) <= 60)
-        )) {
+        if (
+            (int) $session->mobilepaired === 1 && (
+                (int) $session->id === $sessionid ||
+                ((int) $session->lastheartbeat > 0 && ($now - (int) $session->lastheartbeat) <= 60)
+            )
+        ) {
             $session->lastheartbeat = $now;
         }
         $session->tokenexpires = max((int) $session->tokenexpires, self::compute_token_expiry($quizid, $now));
@@ -1209,7 +1209,8 @@ class session_manager {
      *
      * @param \stdClass $session Session record.
      * @param string $sourcetype Source angle: webcam, sidecam, screen, audio, focus, or clipboard.
-     * @param string $eventtype Event code (e.g. webcam_stopped, audio_stopped, focus_lost, clipboard_blocked, heartbeat_lost, source_restored).
+     * @param string $eventtype Event code (e.g. webcam_stopped, audio_stopped, focus_lost, clipboard_blocked,
+     *     heartbeat_lost, source_restored).
      * @param bool $incidentflag True for incident, false for recovery.
      * @param string $notes Optional extra diagnostic note.
      * @return array{capture: \stdClass, status: string} Inserted record and updated session status.
@@ -1408,7 +1409,7 @@ class session_manager {
             }
         }
 
-        list($course, $cm) = get_course_and_cm_from_instance((int) $session->quizid, 'quiz');
+        [$course, $cm] = get_course_and_cm_from_instance((int) $session->quizid, 'quiz');
         $context = \context_module::instance($cm->id);
         $now = time();
 

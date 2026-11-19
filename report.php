@@ -46,7 +46,7 @@ $confirm = optional_param('confirm', 0, PARAM_BOOL);
 $deletesessionid = optional_param('deletesessionid', 0, PARAM_INT);
 $deleteuserid = optional_param('deleteuserid', 0, PARAM_INT);
 
-list($course, $cm) = get_course_and_cm_from_cmid($cmid, 'quiz');
+[$course, $cm] = get_course_and_cm_from_cmid($cmid, 'quiz');
 $quiz = $DB->get_record('quiz', ['id' => (int) $cm->instance], '*', MUST_EXIST);
 
 require_login($course, true, $cm);
@@ -175,7 +175,7 @@ if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
 $studentwhere = ['s.quizid = :quizid'];
 $studentparams = ['quizid' => $quizid];
 if (!$showunstarted) {
-    list($nonorphansql, $nonorphanparams) = session_manager::non_orphan_session_sql('s', 'stustpre');
+    [$nonorphansql, $nonorphanparams] = session_manager::non_orphan_session_sql('s', 'stustpre');
     if ($filteruserid > 0) {
         $studentwhere[] = "(u.id = :selecteduserid OR {$nonorphansql})";
         $studentparams['selecteduserid'] = $filteruserid;
@@ -215,7 +215,7 @@ if ($filterattemptid > 0) {
     $sesparams['attemptid'] = $filterattemptid;
 }
 if (!$showunstarted) {
-    list($nonorphansql, $nonorphanparams) = session_manager::non_orphan_session_sql('s', 'sesstpre');
+    [$nonorphansql, $nonorphanparams] = session_manager::non_orphan_session_sql('s', 'sesstpre');
     if ($filtersessionid > 0) {
         $seswhere[] = "(s.id = :selectedsessionid OR {$nonorphansql})";
         $sesparams['selectedsessionid'] = $filtersessionid;
@@ -700,7 +700,13 @@ $templatecontext = [
     'filtersessionid' => $filtersessionid > 0 ? $filtersessionid : '',
     'incidentsonly' => (bool) $incidentsonly,
     'showunstarted' => (bool) $showunstarted,
-    'hasfiltersession' => ($filtersessionid > 0 || $filteruserid > 0 || $filterattemptid > 0 || $incidentsonly || $filtersourcetype !== ''),
+    'hasfiltersession' => (
+        $filtersessionid > 0 ||
+        $filteruserid > 0 ||
+        $filterattemptid > 0 ||
+        $incidentsonly ||
+        $filtersourcetype !== ''
+    ),
     'totalsessions' => $totalsessions,
     'totalcaptures' => $totalcaptures,
     'totalincidents' => $totalincidents,

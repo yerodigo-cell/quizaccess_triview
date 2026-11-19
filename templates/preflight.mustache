@@ -40,6 +40,27 @@
     * consentaccepted - Boolean: whether consent was already accepted on session
     * mobilepaired - Boolean: whether mobile side camera is currently paired and fresh
     * qrsvg - Inline SVG markup for mobile pairing QR code
+
+    Example context (json):
+    {
+        "rootid": "quizaccess-triview-preflight-1",
+        "cmid": 42,
+        "quizid": 7,
+        "attemptid": 0,
+        "sessionid": 15,
+        "reqwebcam": true,
+        "reqsidecam": true,
+        "reqscreen": true,
+        "reqaudio": true,
+        "strictmonitor": true,
+        "reqfocus": true,
+        "reqclipboard": true,
+        "canusemobilefallback": false,
+        "isfallbackmobile": false,
+        "consentaccepted": false,
+        "mobilepaired": false,
+        "qrsvg": "<svg width=\"160\" height=\"160\" viewBox=\"0 0 10 10\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\" fill=\"#ffffff\"/></svg>"
+    }
 }}
 <div id="{{rootid}}"
      class="quizaccess-triview-preflight"

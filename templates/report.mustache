@@ -21,6 +21,152 @@
 
     @copyright  2026 Roger Díaz
     @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+
+    Example context (json):
+    {
+        "cmid": 42,
+        "quizname": "Midterm Exam",
+        "canmanage": true,
+        "backurl": "/mod/quiz/view.php?id=42",
+        "reseturl": "/mod/quiz/accessrule/triview/report.php?cmid=42",
+        "closetimelineurl": "/mod/quiz/accessrule/triview/report.php?cmid=42",
+        "deleteallurl": "/mod/quiz/accessrule/triview/report.php?cmid=42&action=deleteall",
+        "formaction": "/mod/quiz/accessrule/triview/report.php",
+        "students": [
+            {
+                "id": 5,
+                "fullname": "Jane Doe",
+                "selected": false
+            }
+        ],
+        "sourcetypes": [
+            {
+                "value": "",
+                "label": "All sources",
+                "selected": true
+            }
+        ],
+        "filterattemptid": "",
+        "filtersessionid": "",
+        "incidentsonly": false,
+        "showunstarted": false,
+        "hasfiltersession": false,
+        "totalsessions": 1,
+        "totalcaptures": 3,
+        "totalincidents": 1,
+        "hassessions": true,
+        "sessions": [
+            {
+                "id": 10,
+                "studentname": "Jane Doe",
+                "hasattempt": true,
+                "attemptid": 25,
+                "attemptreviewurl": "/mod/quiz/review.php?attempt=25",
+                "statusbadge": "ok",
+                "statuslabel": "Finished",
+                "isfallbackmobile": false,
+                "hasconsenttime": true,
+                "consenttime": "18 Nov 2026 10:00",
+                "consenttimedate": "18 Nov 2026",
+                "consenttimeclock": "10:00",
+                "haslastheartbeat": true,
+                "lastheartbeat": "18 Nov 2026 10:45",
+                "lastheartbeatdate": "18 Nov 2026",
+                "lastheartbeatclock": "10:45",
+                "capturescount": 3,
+                "hasincidents": true,
+                "incidentscount": 1,
+                "isselected": true,
+                "rowurl": "/mod/quiz/accessrule/triview/report.php?cmid=42&sessionid=10",
+                "filterurl": "/mod/quiz/accessrule/triview/report.php?cmid=42&sessionid=10",
+                "closeurl": "/mod/quiz/accessrule/triview/report.php?cmid=42",
+                "deleteurl": "/mod/quiz/accessrule/triview/report.php?cmid=42&action=deletesession&deletesessionid=10"
+            }
+        ],
+        "showtimeline": true,
+        "hasselectedsession": true,
+        "selectedsession": {
+            "id": 10,
+            "studentname": "Jane Doe",
+            "attemptid": 25,
+            "statusbadge": "ok",
+            "statuslabel": "Finished",
+            "isfallbackmobile": false,
+            "capturescount": 3,
+            "hasincidents": true,
+            "incidentscount": 1
+        },
+        "contexttitle": "All sessions",
+        "contextsubtitle": "",
+        "quickpills": [
+            {
+                "url": "/mod/quiz/accessrule/triview/report.php?cmid=42&sessionid=10",
+                "label": "All",
+                "isactive": true,
+                "isincidentpill": false
+            }
+        ],
+        "haspagination": false,
+        "paginationsummary": "",
+        "paginationbar": "",
+        "hastimeline": true,
+        "timeline": [
+            {
+                "sourcetype": "webcam",
+                "anglelabel": "Front webcam",
+                "isincident": false,
+                "isaudio": false,
+                "isfocus": false,
+                "isclipboard": false,
+                "timeformatted": "18 Nov 2026 10:05",
+                "hasimage": true,
+                "hasaudio": false,
+                "imageurl": "/pluginfile.php/1/quizaccess_triview/captures/10/webcam/capture.webp",
+                "fileurl": "",
+                "studentname": "Jane Doe",
+                "sessionid": 10,
+                "attemptid": 25,
+                "hasnotes": false,
+                "notes": ""
+            },
+            {
+                "sourcetype": "audio",
+                "anglelabel": "Audio",
+                "isincident": true,
+                "isaudio": true,
+                "isfocus": false,
+                "isclipboard": false,
+                "timeformatted": "18 Nov 2026 10:10",
+                "hasimage": false,
+                "hasaudio": true,
+                "imageurl": "",
+                "fileurl": "/pluginfile.php/1/quizaccess_triview/captures/10/audio/clip.webm",
+                "studentname": "Jane Doe",
+                "sessionid": 10,
+                "attemptid": 25,
+                "hasnotes": true,
+                "notes": "Voice spike detected"
+            },
+            {
+                "sourcetype": "clipboard",
+                "anglelabel": "Clipboard",
+                "isincident": true,
+                "isaudio": false,
+                "isfocus": false,
+                "isclipboard": true,
+                "timeformatted": "18 Nov 2026 10:15",
+                "hasimage": false,
+                "hasaudio": false,
+                "imageurl": "",
+                "fileurl": "",
+                "studentname": "Jane Doe",
+                "sessionid": 10,
+                "attemptid": 25,
+                "hasnotes": true,
+                "notes": "Copy blocked"
+            }
+        ]
+    }
 }}
 <div class="quizaccess-triview-report" id="quizaccess-triview-report-root">
     <div class="quizaccess-triview-report-header">
@@ -347,7 +493,7 @@
         {{#hastimeline}}
         <div class="quizaccess-triview-timeline">
             {{#timeline}}
-            <article class="quizaccess-triview-ev-card {{#isincident}}is-incident{{/isincident}} {{#isaudio}}is-audio-card{{/isaudio}}">
+            <div class="quizaccess-triview-ev-card {{#isincident}}is-incident{{/isincident}} {{#isaudio}}is-audio-card{{/isaudio}}">
                 <div class="quizaccess-triview-ev-top">
                     <span class="quizaccess-triview-angle-badge quizaccess-triview-angle--{{sourcetype}}">
                         {{#isclipboard}}
@@ -463,7 +609,7 @@
                     <div class="quizaccess-triview-ev-notes">{{notes}}</div>
                     {{/hasnotes}}
                 </div>
-            </article>
+            </div>
             {{/timeline}}
         </div>
         {{/hastimeline}}
@@ -491,7 +637,9 @@
         <div class="quizaccess-triview-lightbox-dialog">
             <div class="quizaccess-triview-lightbox-header">
                 <div class="quizaccess-triview-lightbox-titlewrap">
-                    <h4 id="quizaccess-triview-lb-title" class="m-0" data-role="lightbox-title"></h4>
+                    <h4 id="quizaccess-triview-lb-title" class="m-0" data-role="lightbox-title">
+                        {{#str}}report_capture_alt, quizaccess_triview{{/str}}
+                    </h4>
                     <span class="quizaccess-triview-badge quizaccess-triview-badge--error quizaccess-triview-hidden"
                           data-role="lightbox-incident-badge">
                         {{#str}}incident_badge, quizaccess_triview{{/str}}
@@ -517,7 +665,9 @@
                         title="{{#str}}report_prev_capture, quizaccess_triview{{/str}}">
                     <span aria-hidden="true">&#8249;</span>
                 </button>
-                <img src="" alt="{{#str}}report_capture_alt, quizaccess_triview{{/str}}" data-role="lightbox-img">
+                <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+                     alt="{{#str}}report_capture_alt, quizaccess_triview{{/str}}"
+                     data-role="lightbox-img">
                 <button type="button"
                         class="quizaccess-triview-lightbox-nav quizaccess-triview-lightbox-nav--next"
                         data-role="lightbox-next"

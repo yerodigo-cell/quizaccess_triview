@@ -32,7 +32,9 @@
     * statusok - Initial status badge label
     * statuspending - Pending status badge label
     * locktitle - Blocking modal title
+    * locksubtitle - Blocking modal subtitle
     * lockmessage - Initial blocking message
+    * lockstatusheading - Heading for the monitoring channel status box
     * reqwebcam - Boolean: whether webcam is monitored
     * reqscreen - Boolean: whether full screen share is monitored
     * reqsidecam - Boolean: whether mobile side camera is monitored
@@ -48,10 +50,47 @@
     * actionexit - Button label to exit back to quiz page
     * actionfocusack - Button label to acknowledge focus loss alert
     * closeexit - Accessible label and tooltip for corner close/exit button
+    * sidecamtitle - Title for mobile sidecam reconnection section
     * sidecamhint - Instruction text to scan reconnection QR code
     * sidecamqrloading - Loading placeholder text while generating QR code
     * sidecamrefreshqr - Button label to show or regenerate reconnection QR code
     * clipboardtoast - Toast message displayed when clipboard or right-click actions are blocked
+
+    Example context (json):
+    {
+        "hudtitle": "TriView Active",
+        "hudcamlive": "LIVE",
+        "hudcamhide": "Minimize preview",
+        "hudcamshow": "Show preview",
+        "hudcamtoggle": "Toggle webcam preview",
+        "showinitially": false,
+        "statusok": "Active",
+        "statuspending": "Pending",
+        "locktitle": "Monitoring interrupted",
+        "locksubtitle": "Restore the required monitoring sources to continue.",
+        "lockmessage": "One or more required monitoring channels are currently inactive.",
+        "lockstatusheading": "Channel status",
+        "reqwebcam": true,
+        "reqscreen": true,
+        "reqsidecam": true,
+        "reqaudio": true,
+        "webcamlabel": "Front webcam",
+        "screenlabel": "Full screen",
+        "sidecamlabel": "Mobile side camera",
+        "audiolabel": "Microphone",
+        "hudmiclabel": "Mic",
+        "actionscreen": "Share full screen",
+        "actionwebcam": "Reactivate webcam",
+        "actionaudio": "Reactivate microphone",
+        "actionexit": "Exit quiz",
+        "actionfocusack": "Resume exam",
+        "closeexit": "Exit back to quiz",
+        "sidecamtitle": "Reconnect mobile side camera",
+        "sidecamhint": "Scan this QR code with your phone to reconnect.",
+        "sidecamqrloading": "Generating QR code...",
+        "sidecamrefreshqr": "Refresh QR code",
+        "clipboardtoast": "Clipboard actions are disabled during this exam."
+    }
 }}
 <div id="quizaccess-triview-guard-root" class="quizaccess-triview-guard-root">
     <!-- Discreet floating toast shown when clipboard, right-click, or print actions are blocked -->

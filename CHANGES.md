@@ -2,7 +2,7 @@
 
 All notable changes to this plugin are documented in this file.
 
-## [1.0.0] — 2026-11-18 (`2026111735`, `MATURITY_STABLE`)
+## [1.0.0] — 2026-11-18 (`2026111800`, `MATURITY_STABLE`)
 
 First stable release of **TriView Proctor (`quizaccess_triview`)** for Moodle 4.3 – 5.x.
 

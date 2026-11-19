@@ -2025,6 +2025,8 @@ export const init = (config) => {
         teardownClipboardGuard: null,
         teardownTranslateGuard: null,
         teardownExamMediaGuard: null,
+        bindFocusIframe: null,
+        refreshFocusIframes: null,
         refreshClipboardIframes: null,
         refreshNoTranslate: null,
         scheduleTranslationCheck: null,
@@ -2528,7 +2530,9 @@ export const init = (config) => {
         }
         return Boolean(
             typeof el.closest === 'function' &&
-            el.closest('#responseform, .que, #region-main, .tox-tinymce, .tox-dialog, .editor_atto, .h5p-iframe-wrapper')
+            el.closest(
+                '#responseform, .que, .qtype_essay, #region-main, .tox-tinymce, .tox-dialog, .editor_atto, .h5p-iframe-wrapper'
+            )
         );
     };
 
@@ -2669,10 +2673,310 @@ export const init = (config) => {
         };
     };
 
+    const createFocusIframeBinder = (onIframeBlur, onIframeFocus) => {
+        const boundIframeWindows = new Map();
+        const boundIframeLoads = new Map();
+        const hookedTinyApis = new WeakSet();
+        const hookedTinyEditors = new WeakSet();
+        const tinyApiTeardowns = [];
+        const pendingScanTimers = new Set();
+        let domObserver = null;
+
+        const detachIframeWindowListeners = (win) => {
+            if (!win || typeof win.removeEventListener !== 'function') {
+                return;
+            }
+            try {
+                win.removeEventListener('blur', onIframeBlur);
+                win.removeEventListener('focus', onIframeFocus);
+            } catch (err) {
+                // Ignore detached or cross-origin iframe window teardown errors.
+            }
+        };
+
+        const pruneStaleIframes = () => {
+            boundIframeWindows.forEach((entry, iframeKey) => {
+                if (!iframeKey || !iframeKey.isConnected) {
+                    detachIframeWindowListeners(entry ? entry.win : null);
+                    boundIframeWindows.delete(iframeKey);
+                }
+            });
+            boundIframeLoads.forEach((teardownLoad, iframeKey) => {
+                if (!iframeKey || !iframeKey.isConnected) {
+                    teardownLoad();
+                    boundIframeLoads.delete(iframeKey);
+                }
+            });
+        };
+
+        const bindIframeWindowBlur = (iframe, forceRebind = false) => {
+            if (!iframe || state.destroyed || !isExamEmbeddedIframe(iframe)) {
+                return;
+            }
+            let frameWin = null;
+            let frameDoc = null;
+            try {
+                frameWin = iframe.contentWindow;
+                frameDoc = iframe.contentDocument;
+            } catch (err) {
+                // Ignore cross-origin iframes safely.
+                return;
+            }
+            if (!frameWin || !frameDoc || typeof frameWin.addEventListener !== 'function') {
+                return;
+            }
+            const prev = boundIframeWindows.get(iframe);
+            if (prev && prev.win === frameWin && prev.doc === frameDoc && !forceRebind) {
+                return;
+            }
+            if (prev) {
+                detachIframeWindowListeners(prev.win);
+                boundIframeWindows.delete(iframe);
+            }
+            try {
+                frameWin.addEventListener('blur', onIframeBlur);
+                frameWin.addEventListener('focus', onIframeFocus);
+                boundIframeWindows.set(iframe, {win: frameWin, doc: frameDoc});
+            } catch (err) {
+                // Ignore cross-origin or torn-down iframe window listener errors.
+            }
+        };
+
+        const bindIframe = (iframe, forceRebind = false) => {
+            if (!iframe || state.destroyed || !isExamEmbeddedIframe(iframe)) {
+                return;
+            }
+            if (iframe.dataset.triviewFocusBound !== '1') {
+                iframe.dataset.triviewFocusBound = '1';
+                const onLoad = () => {
+                    bindIframeWindowBlur(iframe, true);
+                };
+                iframe.addEventListener('load', onLoad);
+                boundIframeLoads.set(iframe, () => {
+                    iframe.removeEventListener('load', onLoad);
+                    delete iframe.dataset.triviewFocusBound;
+                });
+            }
+            bindIframeWindowBlur(iframe, forceRebind);
+        };
+
+        const scanRoot = (rootNode = document) => {
+            if (state.destroyed || !rootNode) {
+                return;
+            }
+            pruneStaleIframes();
+            if (rootNode.tagName === 'IFRAME') {
+                bindIframe(rootNode, false);
+                return;
+            }
+            if (typeof rootNode.querySelectorAll !== 'function') {
+                return;
+            }
+            rootNode.querySelectorAll('iframe').forEach((iframe) => {
+                bindIframe(iframe, false);
+            });
+        };
+
+        const bindTinyEditor = (editor) => {
+            if (!editor || editor.removed || state.destroyed || hookedTinyEditors.has(editor)) {
+                return;
+            }
+            hookedTinyEditors.add(editor);
+
+            const attachEditorIframe = (forceRebind) => {
+                if (state.destroyed || editor.removed) {
+                    return;
+                }
+                if (editor.iframeElement) {
+                    bindIframe(editor.iframeElement, forceRebind);
+                }
+            };
+
+            attachEditorIframe(false);
+            if (typeof editor.on === 'function') {
+                editor.on('init', () => {
+                    attachEditorIframe(true);
+                });
+                editor.on('PostRender', () => {
+                    attachEditorIframe(false);
+                });
+                editor.on('focus', () => {
+                    attachEditorIframe(false);
+                });
+            }
+        };
+
+        const hookTinyMce = () => {
+            if (state.destroyed) {
+                return;
+            }
+            const editorApi = window.tinyMCE || window.tinymce;
+            if (!editorApi) {
+                return;
+            }
+            if (!hookedTinyApis.has(editorApi)) {
+                hookedTinyApis.add(editorApi);
+                if (typeof editorApi.on === 'function') {
+                    const onAddEditor = (evt) => {
+                        if (evt && evt.editor) {
+                            bindTinyEditor(evt.editor);
+                        }
+                    };
+                    editorApi.on('AddEditor', onAddEditor);
+                    tinyApiTeardowns.push(() => {
+                        if (typeof editorApi.off === 'function') {
+                            try {
+                                editorApi.off('AddEditor', onAddEditor);
+                            } catch (err) {
+                                // Ignore TinyMCE off() cleanup warnings.
+                            }
+                        }
+                    });
+                }
+            }
+            if (typeof editorApi.get === 'function') {
+                try {
+                    const editors = editorApi.get();
+                    if (Array.isArray(editors)) {
+                        editors.forEach((ed) => {
+                            bindTinyEditor(ed);
+                        });
+                    }
+                } catch (err) {
+                    // Ignore TinyMCE editor enumeration warnings.
+                }
+            }
+        };
+
+        const scheduleDeferredScan = (delayMs = 250) => {
+            const timerId = window.setTimeout(() => {
+                pendingScanTimers.delete(timerId);
+                if (!state.destroyed) {
+                    hookTinyMce();
+                    scanRoot(document);
+                }
+            }, delayMs);
+            pendingScanTimers.add(timerId);
+        };
+
+        const handleAddedNode = (node) => {
+            if (!node || node.nodeType !== 1) {
+                return false;
+            }
+            if (node.tagName === 'IFRAME') {
+                bindIframe(node, false);
+                return true;
+            }
+            if (typeof node.querySelector === 'function' && node.querySelector('iframe')) {
+                scanRoot(node);
+                return true;
+            }
+            return Boolean(
+                (node.classList && node.classList.contains('tox-tinymce')) ||
+                (typeof node.closest === 'function' && node.closest('.tox-tinymce, .qtype_essay'))
+            );
+        };
+
+        const onFocusIn = (e) => {
+            if (e && e.target && e.target.tagName === 'IFRAME') {
+                bindIframe(e.target, false);
+            }
+        };
+
+        hookTinyMce();
+        scanRoot(document);
+        document.addEventListener('focusin', onFocusIn, true);
+        scheduleDeferredScan(250);
+        scheduleDeferredScan(800);
+
+        if (typeof window.MutationObserver === 'function' && document.body) {
+            domObserver = new window.MutationObserver((mutations) => {
+                if (state.destroyed) {
+                    return;
+                }
+                let foundIframeOrEditor = false;
+                for (let i = 0; i < mutations.length; i++) {
+                    const added = mutations[i].addedNodes;
+                    for (let j = 0; j < added.length; j++) {
+                        if (handleAddedNode(added[j])) {
+                            foundIframeOrEditor = true;
+                        }
+                    }
+                }
+                if (foundIframeOrEditor) {
+                    hookTinyMce();
+                    scheduleDeferredScan(250);
+                }
+            });
+            domObserver.observe(document.body, {
+                childList: true,
+                subtree: true,
+            });
+        }
+
+        const refresh = (rootNode) => {
+            hookTinyMce();
+            scanRoot(rootNode || document);
+            scheduleDeferredScan(250);
+            scheduleDeferredScan(800);
+            scheduleDeferredScan(1800);
+        };
+
+        const teardown = () => {
+            document.removeEventListener('focusin', onFocusIn, true);
+            if (domObserver) {
+                domObserver.disconnect();
+                domObserver = null;
+            }
+            tinyApiTeardowns.forEach((fn) => fn());
+            tinyApiTeardowns.length = 0;
+            pendingScanTimers.forEach((timerId) => window.clearTimeout(timerId));
+            pendingScanTimers.clear();
+            boundIframeWindows.forEach((entry) => {
+                detachIframeWindowListeners(entry ? entry.win : null);
+            });
+            boundIframeWindows.clear();
+            boundIframeLoads.forEach((teardownLoad) => teardownLoad());
+            boundIframeLoads.clear();
+        };
+
+        return {
+            bindIframe,
+            refresh,
+            teardown,
+        };
+    };
+
     const setupFocusGuard = () => {
         if (!reqFocus || typeof state.teardownFocusGuard === 'function') {
             return;
         }
+
+        const hasExamWindowFocus = () => (
+            typeof document.hasFocus === 'function' ? Boolean(document.hasFocus()) : true
+        );
+
+        const scheduleFocusBlurCheck = () => {
+            if (!isFocusGuardArmed() || state.focusAlertOpen || state.focusCurrentlyAway) {
+                return;
+            }
+            if (state.focusBlurTimer !== null) {
+                window.clearTimeout(state.focusBlurTimer);
+            }
+            state.focusBlurTimer = window.setTimeout(() => {
+                state.focusBlurTimer = null;
+                if (!isFocusGuardArmed() || state.focusAlertOpen || state.focusCurrentlyAway) {
+                    return;
+                }
+                const windowHasFocus = hasExamWindowFocus();
+                if (!document.hidden && isExamEmbeddedIframe(document.activeElement) && windowHasFocus) {
+                    return;
+                }
+                if (document.hidden || !windowHasFocus) {
+                    triggerFocusLoss(document.hidden ? 'tab_hidden' : 'window_blur');
+                }
+            }, FOCUS_BLUR_CONFIRM_MS);
+        };
 
         const onVisibilityChange = () => {
             if (document.hidden) {
@@ -2688,40 +2992,24 @@ export const init = (config) => {
             }
         };
 
-        const onWindowBlur = () => {
-            if (!isFocusGuardArmed() || state.focusAlertOpen || state.focusCurrentlyAway) {
-                return;
-            }
-            if (!document.hidden && isExamEmbeddedIframe(document.activeElement)) {
-                if (state.focusBlurTimer !== null) {
-                    window.clearTimeout(state.focusBlurTimer);
-                    state.focusBlurTimer = null;
-                }
-                return;
-            }
-            if (state.focusBlurTimer !== null) {
-                window.clearTimeout(state.focusBlurTimer);
-            }
-            state.focusBlurTimer = window.setTimeout(() => {
-                state.focusBlurTimer = null;
-                if (!isFocusGuardArmed() || state.focusAlertOpen || state.focusCurrentlyAway) {
-                    return;
-                }
-                if (!document.hidden && isExamEmbeddedIframe(document.activeElement)) {
-                    return;
-                }
-                if (document.hidden || !document.hasFocus()) {
-                    triggerFocusLoss(document.hidden ? 'tab_hidden' : 'window_blur');
-                }
-            }, FOCUS_BLUR_CONFIRM_MS);
-        };
-
         const onWindowFocus = () => {
             if (state.focusBlurTimer !== null) {
                 window.clearTimeout(state.focusBlurTimer);
                 state.focusBlurTimer = null;
             }
             state.focusCurrentlyAway = false;
+        };
+
+        const iframeFocusBinder = createFocusIframeBinder(scheduleFocusBlurCheck, onWindowFocus);
+        state.bindFocusIframe = iframeFocusBinder.bindIframe;
+        state.refreshFocusIframes = iframeFocusBinder.refresh;
+
+        const onWindowBlur = () => {
+            const activeEl = document.activeElement;
+            if (isExamEmbeddedIframe(activeEl)) {
+                iframeFocusBinder.bindIframe(activeEl, false);
+            }
+            scheduleFocusBlurCheck();
         };
 
         document.addEventListener('visibilitychange', onVisibilityChange);
@@ -2733,6 +3021,9 @@ export const init = (config) => {
             document.removeEventListener('visibilitychange', onVisibilityChange);
             window.removeEventListener('blur', onWindowBlur);
             window.removeEventListener('focus', onWindowFocus);
+            iframeFocusBinder.teardown();
+            state.bindFocusIframe = null;
+            state.refreshFocusIframes = null;
             if (typeof state.teardownSplitScreenGuard === 'function') {
                 state.teardownSplitScreenGuard();
                 state.teardownSplitScreenGuard = null;
@@ -3060,6 +3351,9 @@ export const init = (config) => {
             if (!iframe || state.destroyed) {
                 return;
             }
+            if (typeof state.bindFocusIframe === 'function') {
+                state.bindFocusIframe(iframe, false);
+            }
             if (!boundIframes.has(iframe)) {
                 boundIframes.add(iframe);
                 iframe.addEventListener('load', () => {
@@ -3344,6 +3638,9 @@ export const init = (config) => {
         const applyNoTranslateToIframe = (iframe) => {
             if (!iframe || state.destroyed) {
                 return;
+            }
+            if (typeof state.bindFocusIframe === 'function') {
+                state.bindFocusIframe(iframe, false);
             }
             applyNoTranslateToWritingField(iframe);
             if (!boundTranslateIframes.has(iframe)) {
@@ -5346,6 +5643,9 @@ export const init = (config) => {
         if (typeof state.refreshNoTranslate === 'function') {
             state.refreshNoTranslate(currentForm);
         }
+        if (typeof state.refreshFocusIframes === 'function') {
+            state.refreshFocusIframes(currentForm);
+        }
 
         if (parsedDoc.title) {
             document.title = parsedDoc.title;
@@ -5357,6 +5657,9 @@ export const init = (config) => {
         executeFormInlineScripts(currentForm);
         rebindMoodleQuestionHooks(currentForm);
         runParsedQuestionAndEditorScripts(parsedDoc, targetUrl, () => {
+            if (typeof state.refreshFocusIframes === 'function') {
+                state.refreshFocusIframes(currentForm);
+            }
             if (typeof state.refreshClipboardIframes === 'function') {
                 state.refreshClipboardIframes(currentForm);
             }

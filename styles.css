@@ -26,10 +26,10 @@
     border-radius: 18px;
     background:
         radial-gradient(circle at 78% 18%, rgba(56, 189, 248, 0.22) 0%, rgba(56, 189, 248, 0) 48%),
-        linear-gradient(135deg, #071733 0%, #0D2E63 55%, #071936 100%);
+        linear-gradient(135deg, #071733 0%, #0d2e63 55%, #071936 100%);
     border: 1px solid rgba(96, 165, 250, 0.28);
     box-shadow: 0 12px 28px -6px rgba(7, 23, 51, 0.35);
-    color: #F8FAFC;
+    color: #f8fafc;
 }
 
 .quizaccess-triview-header-top {
@@ -57,10 +57,10 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    background: linear-gradient(180deg, #3B82F6 0%, #1D4ED8 100%);
+    background: linear-gradient(180deg, #3b82f6 0%, #1d4ed8 100%);
     border: 1px solid rgba(147, 197, 253, 0.55);
     box-shadow: 0 6px 16px rgba(37, 99, 235, 0.4);
-    color: #FFFFFF;
+    color: #fff;
 }
 
 .quizaccess-triview-header-copy {
@@ -72,14 +72,14 @@
     font-size: 1.05rem;
     font-weight: 700;
     letter-spacing: -0.01em;
-    color: #FFFFFF;
+    color: #fff;
 }
 
 .quizaccess-triview-header-subtitle {
     margin: 0;
     font-size: 0.85rem;
     line-height: 1.4;
-    color: #CBD5E1;
+    color: #cbd5e1;
 }
 
 .quizaccess-triview-progress-pill {
@@ -90,7 +90,7 @@
     border-radius: 9999px;
     background-color: rgba(15, 38, 82, 0.78);
     border: 1px solid rgba(96, 165, 250, 0.42);
-    color: #F8FAFC;
+    color: #f8fafc;
     font-size: 0.8rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
@@ -107,7 +107,7 @@
 .quizaccess-triview-progress-pill.is-complete {
     background-color: rgba(16, 185, 129, 0.16);
     border-color: rgba(16, 185, 129, 0.4);
-    color: #6EE7B7;
+    color: #6ee7b7;
 }
 
 .quizaccess-triview-progress-pill.is-complete .quizaccess-triview-progress-check {
@@ -126,18 +126,18 @@
     width: 0%;
     height: 100%;
     border-radius: 999px;
-    background: linear-gradient(90deg, #2563EB 0%, #38BDF8 100%);
+    background: linear-gradient(90deg, #2563eb 0%, #38bdf8 100%);
     transition: width 0.35s ease, background 0.25s ease;
 }
 
 .quizaccess-triview-header-progress-fill.is-complete {
-    background: linear-gradient(90deg, #10B981 0%, #34D399 100%);
+    background: linear-gradient(90deg, #10b981 0%, #34d399 100%);
 }
 
 .quizaccess-triview-step {
-    border: 1.5px solid #E2E8F0;
+    border: 1.5px solid #e2e8f0;
     border-radius: 14px;
-    background-color: #FFFFFF;
+    background-color: #fff;
     padding: 1.05rem 1.15rem;
     margin-bottom: 0.9rem;
     box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
@@ -145,14 +145,14 @@
 }
 
 .quizaccess-triview-step.is-ok {
-    border-color: #86EFAC;
-    background-color: #FFFFFF;
+    border-color: #86efac;
+    background-color: #fff;
     box-shadow: 0 2px 10px rgba(16, 185, 129, 0.07);
 }
 
 .quizaccess-triview-step.is-error {
-    border-color: #EF4444;
-    background-color: #FFFFFF;
+    border-color: #ef4444;
+    background-color: #fff;
     box-shadow: 0 1px 4px rgba(239, 68, 68, 0.08);
 }
 
@@ -179,29 +179,29 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    background-color: #EFF6FF;
-    border: 1px solid #BFDBFE;
-    color: #2563EB;
+    background-color: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #2563eb;
     transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease;
 }
 
 .quizaccess-triview-step.is-ok .quizaccess-triview-step-icon {
-    background-color: #DCFCE7;
-    border-color: #BBF7D0;
-    color: #16A34A;
+    background-color: #dcfce7;
+    border-color: #bbf7d0;
+    color: #16a34a;
 }
 
 .quizaccess-triview-step.is-error .quizaccess-triview-step-icon {
-    background-color: #FEF2F2;
-    border-color: #FECACA;
-    color: #DC2626;
+    background-color: #fef2f2;
+    border-color: #fecaca;
+    color: #dc2626;
 }
 
 .quizaccess-triview-step-title {
     margin: 0;
     font-size: 0.98rem;
     font-weight: 600;
-    color: #0F172A;
+    color: #0f172a;
 }
 
 .quizaccess-triview-badge {
@@ -223,23 +223,23 @@
 
 .quizaccess-triview-preflight .quizaccess-triview-badge--pending,
 .quizaccess-triview-lock-card .quizaccess-triview-badge--pending {
-    background-color: #DBEAFE;
-    color: #1D4ED8;
-    border: 1px solid #BFDBFE;
+    background-color: #dbeafe;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
 }
 
 .quizaccess-triview-preflight .quizaccess-triview-badge--ok,
 .quizaccess-triview-lock-card .quizaccess-triview-badge--ok {
-    background-color: #DCFCE7;
-    color: #15803D;
-    border: 1px solid #BBF7D0;
+    background-color: #dcfce7;
+    color: #15803d;
+    border: 1px solid #bbf7d0;
 }
 
 .quizaccess-triview-preflight .quizaccess-triview-badge--error,
 .quizaccess-triview-lock-card .quizaccess-triview-badge--error {
-    background-color: #FEE2E2;
-    color: #B91C1C;
-    border: 1px solid #FECACA;
+    background-color: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
 }
 
 .quizaccess-triview-preflight .quizaccess-triview-badge::before,
@@ -255,23 +255,23 @@
 
 .quizaccess-triview-preflight .quizaccess-triview-badge--ok::before,
 .quizaccess-triview-lock-card .quizaccess-triview-badge--ok::before {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none'%3E%3Ccircle cx='10' cy='10' r='9' fill='%2316A34A'/%3E%3Cpath d='M6.3 10.2l2.4 2.4 5-5.2' stroke='%23FFFFFF' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-image: url([[pix:quizaccess_triview|badge-ok]]);
 }
 
 .quizaccess-triview-preflight .quizaccess-triview-badge--pending::before,
 .quizaccess-triview-lock-card .quizaccess-triview-badge--pending::before {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%231D4ED8' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10' cy='10' r='7.8'/%3E%3Cpath d='M10 6v4l2.7 1.6'/%3E%3C/svg%3E");
+    background-image: url([[pix:quizaccess_triview|badge-pending]]);
 }
 
 .quizaccess-triview-preflight .quizaccess-triview-badge--error::before,
 .quizaccess-triview-lock-card .quizaccess-triview-badge--error::before {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none'%3E%3Ccircle cx='10' cy='10' r='9' fill='%23DC2626'/%3E%3Cpath d='M10 6v4.8M10 13.7h.01' stroke='%23FFFFFF' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+    background-image: url([[pix:quizaccess_triview|badge-error]]);
 }
 
 .quizaccess-triview-badge--ok {
-    background-color: #F0FDF4;
+    background-color: #f0fdf4;
     color: #047857;
-    border: 1px solid #A7F3D0;
+    border: 1px solid #a7f3d0;
 }
 
 .quizaccess-triview-badge--error {
@@ -280,9 +280,9 @@
 }
 
 .quizaccess-triview-badge--mobilefallback {
-    background-color: #E0F2FE;
-    color: #0369A1;
-    border: 1px solid #BAE6FD;
+    background-color: #e0f2fe;
+    color: #0369a1;
+    border: 1px solid #bae6fd;
     margin-left: 0;
     white-space: nowrap;
 }
@@ -304,9 +304,9 @@
     padding: 0.75rem 0.9rem;
     margin-bottom: 0.8rem;
     border-radius: 10px;
-    background-color: #EFF6FF;
-    border: 1px solid #BFDBFE;
-    color: #1E3A8A;
+    background-color: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #1e3a8a;
     font-size: 0.87rem;
     line-height: 1.45;
 }
@@ -314,7 +314,7 @@
 .quizaccess-triview-audio-privacy-icon {
     flex-shrink: 0;
     margin-top: 0.1rem;
-    color: #2563EB;
+    color: #2563eb;
 }
 
 .quizaccess-triview-audio-meter-wrap {
@@ -336,7 +336,7 @@
     height: 100%;
     border-radius: 9999px;
     background: linear-gradient(90deg, #22c55e 0%, #eab308 70%, #ef4444 100%);
-    transition: width 80ms linear;
+    transition: width 100ms linear;
 }
 
 .quizaccess-triview-consent-check {
@@ -353,7 +353,7 @@
     width: 1.15rem;
     height: 1.15rem;
     flex-shrink: 0;
-    accent-color: #2563EB;
+    accent-color: #2563eb;
 }
 
 .quizaccess-triview-actions {
@@ -370,22 +370,22 @@
     gap: 0.5rem;
     padding: 0.5rem 0.95rem;
     border-radius: 10px;
-    border: 1px solid #CBD5E1;
-    background-color: #F8FAFC;
-    color: #1E293B;
+    border: 1px solid #cbd5e1;
+    background-color: #f8fafc;
+    color: #1e293b;
     font-size: 0.9rem;
     font-weight: 600;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 .quizaccess-triview-preflight .quizaccess-triview-action-btn:hover:not(:disabled) {
-    background-color: #F1F5F9;
-    border-color: #94A3B8;
-    color: #0F172A;
+    background-color: #f1f5f9;
+    border-color: #94a3b8;
+    color: #0f172a;
 }
 
 .quizaccess-triview-preflight .quizaccess-triview-action-btn svg {
-    color: #64748B;
+    color: #64748b;
     flex-shrink: 0;
 }
 
@@ -424,7 +424,7 @@
     background-repeat: no-repeat;
     background-position: center;
     background-size: contain;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none'%3E%3Ccircle cx='10' cy='10' r='9' fill='%2316A34A'/%3E%3Cpath d='M6.3 10.2l2.4 2.4 5-5.2' stroke='%23FFFFFF' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-image: url([[pix:quizaccess_triview|badge-ok]]);
 }
 
 .quizaccess-triview-screen-callout.is-ok {
@@ -434,9 +434,9 @@
     margin-top: 0.65rem;
     padding: 0.75rem 0.9rem;
     border-radius: 10px;
-    background-color: #DCFCE7;
-    border: 1px solid #A7F3D0;
-    color: #14532D;
+    background-color: #dcfce7;
+    border: 1px solid #a7f3d0;
+    color: #14532d;
     font-weight: 400;
     line-height: 1.45;
 }
@@ -450,7 +450,7 @@
     background-repeat: no-repeat;
     background-position: center;
     background-size: contain;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2316A34A' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='3' width='20' height='14' rx='2' ry='2'/%3E%3Cline x1='8' y1='21' x2='16' y2='21'/%3E%3Cline x1='12' y1='17' x2='12' y2='21'/%3E%3C/svg%3E");
+    background-image: url([[pix:quizaccess_triview|screen-ok]]);
 }
 
 .quizaccess-triview-feedback.is-pending {
@@ -475,7 +475,7 @@
     max-width: 100%;
     height: 156px;
     border-radius: 12px;
-    border: 1px solid #CBD5E1;
+    border: 1px solid #cbd5e1;
     background-color: #0f172a;
     object-fit: cover;
     display: block;
@@ -514,7 +514,7 @@
     padding: 0.6rem;
     border-radius: 0.5rem;
     border: 1px solid #cbd5e1;
-    background-color: #ffffff;
+    background-color: #fff;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
     flex-shrink: 0;
 }
@@ -550,13 +550,13 @@
 }
 
 .quizaccess-triview-banner--pending {
-    background-color: #F8FAFC;
-    border-color: #CBD5E1;
+    background-color: #f8fafc;
+    border-color: #cbd5e1;
     color: #334155;
 }
 
 .quizaccess-triview-banner--pending .quizaccess-triview-banner-icon {
-    color: #6366F1;
+    color: #6366f1;
 }
 
 .quizaccess-triview-banner--pending .is-ok-icon,
@@ -565,15 +565,16 @@
 }
 
 .quizaccess-triview-banner--ok {
-    background-color: #ECFDF5;
-    border-color: #10B981;
-    color: #065F46;
+    background-color: #ecfdf5;
+    border-color: #10b981;
+    color: #065f46;
 }
 
 .quizaccess-triview-banner--ok .quizaccess-triview-banner-icon {
     color: #059669;
 }
 
+/* stylelint-disable declaration-no-important */
 .quizaccess-triview-hidden {
     display: none !important;
 }
@@ -621,7 +622,6 @@
     .modal-dialog:has([id^="quizaccess-triview-preflight"]) .modal-body,
     .modal-dialog:has(.quizaccess-triview-preflight) .modal-body {
         max-height: calc(100vh - 76px) !important;
-        max-height: calc(100dvh - 76px) !important;
         overflow-y: auto !important;
         overflow-x: hidden !important;
         -webkit-overflow-scrolling: touch;
@@ -629,6 +629,19 @@
         overscroll-behavior: contain;
         padding: 12px 14px 28px !important;
         box-sizing: border-box !important;
+    }
+
+    @supports (height: 100dvh) {
+        .triview-preflight-dialogue .moodle-dialogue-bd,
+        .triview-preflight-dialogue .modal-body,
+        .moodle-dialogue:has(#quizaccess-triview-preflight) .moodle-dialogue-bd,
+        .moodle-dialogue:has([id^="quizaccess-triview-preflight"]) .moodle-dialogue-bd,
+        .moodle-dialogue:has(.quizaccess-triview-preflight) .moodle-dialogue-bd,
+        .modal-dialog:has(#quizaccess-triview-preflight) .modal-body,
+        .modal-dialog:has([id^="quizaccess-triview-preflight"]) .modal-body,
+        .modal-dialog:has(.quizaccess-triview-preflight) .modal-body {
+            max-height: calc(100dvh - 76px) !important;
+        }
     }
 
     .fitem.triview-preflight-dialogue,
@@ -748,6 +761,7 @@
         touch-action: pan-y;
     }
 }
+/* stylelint-enable declaration-no-important */
 
 /* Phase 3: Active Attempt Guard Overlay & HUD */
 
@@ -771,9 +785,9 @@
     gap: 0.5rem;
     padding: 0.42rem 0.5rem 0.42rem 0.9rem;
     border-radius: 9999px;
-    background: linear-gradient(180deg, #0D2554 0%, #091938 48%, #071226 100%);
+    background: linear-gradient(180deg, #0d2554 0%, #091938 48%, #071226 100%);
     border: 1.5px solid rgba(96, 165, 250, 0.58);
-    color: #F8FAFC;
+    color: #f8fafc;
     font-size: 0.86rem;
     font-weight: 700;
     box-shadow:
@@ -785,7 +799,7 @@
 }
 
 .quizaccess-triview-hud-title {
-    color: #FFFFFF;
+    color: #fff;
     font-weight: 700;
     letter-spacing: -0.01em;
     white-space: nowrap;
@@ -853,7 +867,7 @@
     -webkit-backdrop-filter: blur(6px);
     border: 1px solid rgba(148, 179, 218, 0.42);
     box-shadow: 0 2px 8px rgba(7, 18, 38, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-    color: #FFFFFF;
+    color: #fff;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.05em;
@@ -866,18 +880,18 @@
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: radial-gradient(circle at 35% 35%, #86EFAC 0%, #22C55E 65%, #16A34A 100%);
+    background: radial-gradient(circle at 35% 35%, #86efac 0%, #22c55e 65%, #16a34a 100%);
     box-shadow: 0 0 7px rgba(74, 222, 128, 0.75);
     flex-shrink: 0;
 }
 
 .quizaccess-triview-hud-cam.is-pending .quizaccess-triview-hud-cam-dot {
-    background: #F59E0B;
+    background: #f59e0b;
     box-shadow: 0 0 6px rgba(245, 158, 11, 0.75);
 }
 
 .quizaccess-triview-hud-cam.is-paused .quizaccess-triview-hud-cam-dot {
-    background: #EF4444;
+    background: #ef4444;
     box-shadow: 0 0 6px rgba(239, 68, 68, 0.75);
 }
 
@@ -896,7 +910,7 @@
     border-radius: 9999px;
     background-color: rgba(30, 48, 84, 0.65);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-    color: #F8FAFC;
+    color: #f8fafc;
     cursor: pointer;
     line-height: 1;
     flex-shrink: 0;
@@ -906,7 +920,7 @@
 .quizaccess-triview-hud-cam-toggle:hover:not(:disabled) {
     background-color: rgba(51, 82, 138, 0.78);
     border-color: rgba(147, 197, 253, 0.52);
-    color: #FFFFFF;
+    color: #fff;
 }
 
 .quizaccess-triview-hud-cam-toggle:focus-visible {
@@ -993,18 +1007,18 @@
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: radial-gradient(circle at 35% 35%, #86EFAC 0%, #22C55E 65%, #16A34A 100%);
+    background: radial-gradient(circle at 35% 35%, #86efac 0%, #22c55e 65%, #16a34a 100%);
     box-shadow: 0 0 7px rgba(74, 222, 128, 0.75);
     flex-shrink: 0;
 }
 
 .quizaccess-triview-hud-dot.is-paused {
-    background: #EF4444;
+    background: #ef4444;
     box-shadow: 0 0 8px rgba(239, 68, 68, 0.75);
 }
 
 .quizaccess-triview-hud-state {
-    color: #FCA5A5;
+    color: #fca5a5;
     font-size: 0.78rem;
     font-weight: 600;
 }
@@ -1017,7 +1031,7 @@
     margin-left: 0.2rem;
     border-left: 1px solid rgba(148, 163, 184, 0.32);
     border-radius: 0;
-    color: #F8FAFC;
+    color: #f8fafc;
     font-size: 0.82rem;
     font-weight: 700;
     transition: background-color 0.2s ease, color 0.2s ease;
@@ -1027,7 +1041,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #FFFFFF;
+    color: #fff;
     flex-shrink: 0;
 }
 
@@ -1041,37 +1055,37 @@
 
 .quizaccess-triview-hud-mic.is-recording {
     background-color: rgba(239, 68, 68, 0.22);
-    color: #FECACA;
+    color: #fecaca;
 }
 
 .quizaccess-triview-hud-mic-dot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: radial-gradient(circle at 35% 35%, #86EFAC 0%, #22C55E 65%, #16A34A 100%);
+    background: radial-gradient(circle at 35% 35%, #86efac 0%, #22c55e 65%, #16a34a 100%);
     box-shadow: 0 0 7px rgba(74, 222, 128, 0.75);
     flex-shrink: 0;
     transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
 
 .quizaccess-triview-hud-mic-dot.is-pending {
-    background: #F59E0B;
+    background: #f59e0b;
     box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
 }
 
 .quizaccess-triview-hud-mic-dot.is-paused {
-    background: #EF4444;
+    background: #ef4444;
     box-shadow: 0 0 6px rgba(239, 68, 68, 0.7);
 }
 
 .quizaccess-triview-hud-mic.is-voice .quizaccess-triview-hud-mic-dot {
-    background: radial-gradient(circle at 35% 35%, #BBF7D0 0%, #4ADE80 65%, #22C55E 100%);
+    background: radial-gradient(circle at 35% 35%, #bbf7d0 0%, #4ade80 65%, #22c55e 100%);
     box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.35), 0 0 8px rgba(74, 222, 128, 0.85);
     transform: scale(1.18);
 }
 
 .quizaccess-triview-hud-mic.is-recording .quizaccess-triview-hud-mic-dot {
-    background: #EF4444;
+    background: #ef4444;
     animation: quizaccess-triview-mic-pulse 1s infinite;
 }
 
@@ -1119,12 +1133,14 @@
     backdrop-filter: blur(10px);
 }
 
+/* stylelint-disable declaration-no-important */
 body.quizaccess-triview-locked #region-main,
 body.quizaccess-triview-locked #mod_quiz_navblock {
     visibility: hidden !important;
     pointer-events: none !important;
     user-select: none !important;
 }
+/* stylelint-enable declaration-no-important */
 
 body.quizaccess-triview-noclipboard .que .qtext,
 body.quizaccess-triview-noclipboard .que .outcome {
@@ -1141,7 +1157,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 
 @media print {
     body.quizaccess-triview-noprint #region-main {
-        display: none !important;
+        display: none !important; /* stylelint-disable-line declaration-no-important */
     }
 }
 
@@ -1154,19 +1170,25 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     display: inline-flex;
     align-items: center;
     gap: 0.55rem;
-    max-width: min(92vw, 520px);
+    max-width: 520px;
     padding: 0.7rem 1.05rem;
     border-radius: 14px;
     background: linear-gradient(180deg, rgba(15, 23, 42, 0.96) 0%, rgba(11, 20, 38, 0.98) 100%);
     border: 1px solid rgba(148, 163, 184, 0.35);
     box-shadow: 0 14px 32px rgba(2, 6, 23, 0.42);
-    color: #F8FAFC;
+    color: #f8fafc;
     font-size: 0.88rem;
     font-weight: 600;
     line-height: 1.35;
     pointer-events: none;
     opacity: 0;
     transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+@media (max-width: 565px) {
+    .quizaccess-triview-toast {
+        max-width: 92vw;
+    }
 }
 
 .quizaccess-triview-toast.is-visible {
@@ -1178,7 +1200,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #FBBF24;
+    color: #fbbf24;
     flex-shrink: 0;
 }
 
@@ -1209,11 +1231,11 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     max-height: calc(100vh - 2rem);
     overflow-y: auto;
     border-radius: 22px;
-    border: 1px solid #CBD5E1;
-    background-color: #FFFFFF;
+    border: 1px solid #cbd5e1;
+    background-color: #fff;
     padding: 1.55rem 1.65rem;
     box-shadow: 0 24px 60px rgba(7, 23, 51, 0.42);
-    color: #0F172A;
+    color: #0f172a;
 }
 
 .quizaccess-triview-lock-header {
@@ -1239,9 +1261,9 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    background: linear-gradient(180deg, #F87171 0%, #EF4444 100%);
+    background: linear-gradient(180deg, #f87171 0%, #ef4444 100%);
     box-shadow: 0 6px 14px rgba(239, 68, 68, 0.25);
-    color: #FFFFFF;
+    color: #fff;
 }
 
 .quizaccess-triview-lock-header-copy {
@@ -1254,7 +1276,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     font-weight: 800;
     letter-spacing: -0.015em;
     line-height: 1.2;
-    color: #0B1933;
+    color: #0b1933;
 }
 
 .quizaccess-triview-lock-subtitle {
@@ -1271,9 +1293,9 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     height: 30px;
     padding: 0;
     border-radius: 50%;
-    border: 1px solid #E2E8F0;
-    background-color: #F1F5F9;
-    color: #0F172A;
+    border: 1px solid #e2e8f0;
+    background-color: #f1f5f9;
+    color: #0f172a;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1283,13 +1305,13 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 }
 
 .quizaccess-triview-lock-corner-close:hover:not(:disabled) {
-    background-color: #E2E8F0;
-    border-color: #CBD5E1;
-    color: #0B1933;
+    background-color: #e2e8f0;
+    border-color: #cbd5e1;
+    color: #0b1933;
 }
 
 .quizaccess-triview-lock-corner-close:focus-visible {
-    outline: 2px solid #2563EB;
+    outline: 2px solid #2563eb;
     outline-offset: 2px;
 }
 
@@ -1297,20 +1319,20 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     margin: 0 0 1.1rem;
     padding: 0.95rem 1.05rem;
     border-radius: 12px;
-    background-color: #FEF2F2;
-    border: 1px solid #FECACA;
+    background-color: #fef2f2;
+    border: 1px solid #fecaca;
     font-size: 0.92rem;
     font-weight: 500;
     line-height: 1.48;
-    color: #7F1D1D;
+    color: #7f1d1d;
 }
 
 .quizaccess-triview-lock-status-box {
     margin: 0 0 1.1rem;
     padding: 0.95rem 1rem 1rem;
     border-radius: 16px;
-    border: 1px solid #E2E8F0;
-    background-color: #FFFFFF;
+    border: 1px solid #e2e8f0;
+    background-color: #fff;
     box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
 }
 
@@ -1325,7 +1347,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #0B1F44;
+    color: #0b1f44;
     flex-shrink: 0;
 }
 
@@ -1333,7 +1355,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     margin: 0;
     font-size: 0.98rem;
     font-weight: 700;
-    color: #0B1933;
+    color: #0b1933;
 }
 
 .quizaccess-triview-lock-channels {
@@ -1352,11 +1374,11 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     gap: 0.75rem;
     padding: 0.6rem 0.85rem;
     border-radius: 11px;
-    background-color: #F8FAFC;
-    border: 1px solid #EDF2F7;
+    background-color: #f8fafc;
+    border: 1px solid #edf2f7;
     font-size: 0.92rem;
     font-weight: 500;
-    color: #0F172A;
+    color: #0f172a;
 }
 
 .quizaccess-triview-lock-channel-info {
@@ -1370,13 +1392,13 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #1E3A5F;
+    color: #1e3a5f;
     flex-shrink: 0;
 }
 
 .quizaccess-triview-lock-channel-name {
     font-weight: 500;
-    color: #0F172A;
+    color: #0f172a;
 }
 
 .quizaccess-triview-lock-actions {
@@ -1394,8 +1416,8 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     margin: 0;
     padding: 1rem 1.05rem;
     border-radius: 16px;
-    border: 1px solid #E2E8F0;
-    background-color: #FFFFFF;
+    border: 1px solid #e2e8f0;
+    background-color: #fff;
     box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
 }
 
@@ -1410,8 +1432,8 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     position: relative;
     padding: 10px;
     border-radius: 14px;
-    background-color: #FFFFFF;
-    border: 1px solid #E2E8F0;
+    background-color: #fff;
+    border: 1px solid #e2e8f0;
     box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
     flex-shrink: 0;
 }
@@ -1420,7 +1442,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     position: absolute;
     width: 16px;
     height: 16px;
-    border: 0 solid #1D7BF2;
+    border: 0 solid #1d7bf2;
     pointer-events: none;
 }
 
@@ -1490,14 +1512,14 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #0E74F4;
+    color: #0e74f4;
     flex-shrink: 0;
 }
 
 .quizaccess-triview-lock-sidecam-title {
     font-size: 0.96rem;
     font-weight: 700;
-    color: #0B1933;
+    color: #0b1933;
     line-height: 1.3;
 }
 
@@ -1516,10 +1538,10 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     gap: 0.5rem;
     padding: 0.62rem 1.2rem;
     border-radius: 10px;
-    border: 1px solid #025CE5;
-    background: linear-gradient(180deg, #0E74F4 0%, #0263E0 100%);
+    border: 1px solid #025ce5;
+    background: linear-gradient(180deg, #0e74f4 0%, #0263e0 100%);
     box-shadow: 0 4px 12px rgba(2, 99, 224, 0.24);
-    color: #FFFFFF;
+    color: #fff;
     font-size: 0.9rem;
     font-weight: 600;
     line-height: 1.2;
@@ -1532,7 +1554,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 }
 
 .quizaccess-triview-lock-refresh-btn:focus-visible {
-    outline: 2px solid #38BDF8;
+    outline: 2px solid #38bdf8;
     outline-offset: 2px;
 }
 
@@ -1548,9 +1570,9 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     margin: 0 0 1rem;
     padding: 0.72rem 0.95rem;
     border-radius: 12px;
-    background-color: #FFFBEB;
-    border: 1px solid #FDE68A;
-    color: #92400E;
+    background-color: #fffbeb;
+    border: 1px solid #fde68a;
+    color: #92400e;
     font-size: 0.88rem;
     font-weight: 600;
 }
@@ -1559,7 +1581,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #D97706;
+    color: #d97706;
     flex-shrink: 0;
 }
 
@@ -1578,14 +1600,14 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     font-weight: 600;
     padding: 0.58rem 1.05rem;
     background-color: transparent;
-    border-color: #CBD5E1;
+    border-color: #cbd5e1;
     color: #334155;
 }
 
 .quizaccess-triview-lock-exit-btn:hover:not(:disabled) {
-    background-color: #F1F5F9;
-    border-color: #94A3B8;
-    color: #0F172A;
+    background-color: #f1f5f9;
+    border-color: #94a3b8;
+    color: #0f172a;
 }
 
 /* Phase 4: Teacher Evidence Report & Lightbox */
@@ -1615,7 +1637,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     border: 1px solid #cbd5e1;
     border-radius: 0.55rem;
     padding: 0.85rem 1rem;
-    background-color: #ffffff;
+    background-color: #fff;
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
@@ -1685,8 +1707,8 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     width: 100%;
     max-width: 100%;
     box-sizing: border-box;
-    background: #FFFFFF;
-    border: 1px solid #E2E8F0;
+    background: #fff;
+    border: 1px solid #e2e8f0;
     border-radius: 14px;
     overflow: hidden;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -1705,31 +1727,31 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     border-bottom: 0;
 }
 
-.triview-sessions-table,
-.quizaccess-triview-sessions-table {
-    margin-bottom: 0 !important;
+#quizaccess-triview-report-root .triview-sessions-table,
+#quizaccess-triview-report-root .quizaccess-triview-sessions-table {
+    margin-bottom: 0;
 }
 
-.triview-sessions-table thead th,
-.quizaccess-triview-sessions-table thead th {
-    background-color: #F8FAFC !important;
+#quizaccess-triview-report-root .triview-sessions-table thead th,
+#quizaccess-triview-report-root .quizaccess-triview-sessions-table thead th {
+    background-color: #f8fafc;
     font-size: 0.75rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    color: #64748B;
-    border-top: 0 !important;
-    border-bottom: 1px solid #E2E8F0 !important;
+    color: #64748b;
+    border-top: 0;
+    border-bottom: 1px solid #e2e8f0;
     white-space: nowrap;
 }
 
-.triview-sessions-table th,
-.triview-sessions-table td,
-.quizaccess-triview-sessions-table th,
-.quizaccess-triview-sessions-table td {
+#quizaccess-triview-report-root .triview-sessions-table th,
+#quizaccess-triview-report-root .triview-sessions-table td,
+#quizaccess-triview-report-root .quizaccess-triview-sessions-table th,
+#quizaccess-triview-report-root .quizaccess-triview-sessions-table td {
     display: table-cell;
-    vertical-align: middle !important;
-    padding: 14px 16px !important;
+    vertical-align: middle;
+    padding: 14px 16px;
 }
 
 .triview-status-stack {
@@ -1748,20 +1770,20 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 }
 
 .triview-datetime-date {
-    color: #0F172A;
+    color: #0f172a;
     font-weight: 500;
     white-space: nowrap;
 }
 
 .triview-datetime-time {
-    color: #64748B;
+    color: #64748b;
     font-size: 0.8125rem;
     white-space: nowrap;
 }
 
 .triview-student-name {
     font-weight: 600;
-    color: #0F172A;
+    color: #0f172a;
     white-space: nowrap;
 }
 
@@ -1770,9 +1792,9 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     align-items: center;
     padding: 0.22rem 0.62rem;
     border-radius: 9999px;
-    background-color: #F1F5F9;
-    border: 1px solid #CBD5E1;
-    color: #0F172A;
+    background-color: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    color: #0f172a;
     font-size: 0.8125rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
@@ -1783,23 +1805,23 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 
 .triview-attempt-pill:hover,
 .triview-attempt-pill:focus-visible {
-    background-color: #EFF6FF;
-    border-color: #93C5FD;
-    color: #1D4ED8;
+    background-color: #eff6ff;
+    border-color: #93c5fd;
+    color: #1d4ed8;
     text-decoration: none;
 }
 
 .triview-cell-empty {
-    color: #94A3B8;
+    color: #94a3b8;
 }
 
-.triview-col-center {
-    text-align: center !important;
+#quizaccess-triview-report-root .triview-col-center {
+    text-align: center;
 }
 
-.triview-col-actions,
-.quizaccess-triview-row-actions {
-    text-align: right !important;
+#quizaccess-triview-report-root .triview-col-actions,
+#quizaccess-triview-report-root .quizaccess-triview-row-actions {
+    text-align: right;
     white-space: nowrap;
 }
 
@@ -1824,7 +1846,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     border-radius: 8px;
     border: 1px solid transparent;
     background: transparent;
-    color: #64748B;
+    color: #64748b;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1835,9 +1857,9 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 .triview-kebab-btn:hover,
 .triview-kebab-btn:focus-visible,
 .triview-kebab-dropdown.is-open .triview-kebab-btn {
-    background-color: #F1F5F9;
-    border-color: #CBD5E1;
-    color: #0F172A;
+    background-color: #f1f5f9;
+    border-color: #cbd5e1;
+    color: #0f172a;
     outline: none;
 }
 
@@ -1849,8 +1871,8 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     min-width: 176px;
     padding: 6px;
     border-radius: 10px;
-    background: #FFFFFF;
-    border: 1px solid #E2E8F0;
+    background: #fff;
+    border: 1px solid #e2e8f0;
     box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.12), 0 4px 10px -3px rgba(15, 23, 42, 0.06);
     display: none;
     flex-direction: column;
@@ -1869,7 +1891,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     border-radius: 7px;
     font-size: 0.84rem;
     font-weight: 500;
-    color: #0F172A;
+    color: #0f172a;
     text-decoration: none;
     white-space: nowrap;
     transition: background-color 0.12s ease, color 0.12s ease;
@@ -1877,33 +1899,33 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 
 .triview-kebab-item:hover,
 .triview-kebab-item:focus-visible {
-    background-color: #F1F5F9;
-    color: #0F172A;
+    background-color: #f1f5f9;
+    color: #0f172a;
     text-decoration: none;
 }
 
 .triview-kebab-item--danger {
-    color: #DC2626;
+    color: #dc2626;
 }
 
 .triview-kebab-item--danger:hover,
 .triview-kebab-item--danger:focus-visible {
-    background-color: #FEF2F2;
-    color: #B91C1C;
+    background-color: #fef2f2;
+    color: #b91c1c;
     text-decoration: none;
 }
 
 .triview-kebab-divider {
     height: 1px;
     margin: 3px 0;
-    background-color: #F1F5F9;
+    background-color: #f1f5f9;
 }
 
 .triview-session-actions [data-role="delete-session"]:not(.triview-kebab-item),
 .triview-session-actions .btn-danger {
-    background-color: #FFFFFF;
-    color: #DC2626;
-    border: 1px solid #FCA5A5;
+    background-color: #fff;
+    color: #dc2626;
+    border: 1px solid #fca5a5;
     transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
@@ -1911,9 +1933,9 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 .triview-session-actions .btn-danger:hover,
 .triview-session-actions [data-role="delete-session"]:not(.triview-kebab-item):focus-visible,
 .triview-session-actions .btn-danger:focus-visible {
-    background-color: #DC2626;
-    color: #FFFFFF;
-    border-color: #DC2626;
+    background-color: #dc2626;
+    color: #fff;
+    border-color: #dc2626;
 }
 
 .quizaccess-triview-sessions-table tbody tr.triview-session-row,
@@ -1929,10 +1951,10 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 
 .quizaccess-triview-sessions-table tbody tr.triview-session-row:hover > td,
 .quizaccess-triview-sessions-table tbody tr.quizaccess-triview-session-row:hover > td {
-    background-color: #F8FAFC;
-    --bs-table-bg-state: #F8FAFC;
-    --bs-table-hover-bg: #F8FAFC;
-    --bs-table-accent-bg: #F8FAFC;
+    background-color: #f8fafc;
+    --bs-table-bg-state: #f8fafc;
+    --bs-table-hover-bg: #f8fafc;
+    --bs-table-accent-bg: #f8fafc;
 }
 
 .quizaccess-triview-sessions-table tbody tr.triview-session-row.is-selected,
@@ -1942,24 +1964,24 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 
 .quizaccess-triview-sessions-table tbody tr.triview-session-row.is-selected > td,
 .quizaccess-triview-sessions-table tbody tr.quizaccess-triview-session-row.is-selected > td {
-    background-color: #EFF6FF;
-    --bs-table-bg-type: #EFF6FF;
-    --bs-table-bg-state: #EFF6FF;
-    --bs-table-hover-bg: #EFF6FF;
-    --bs-table-accent-bg: #EFF6FF;
+    background-color: #eff6ff;
+    --bs-table-bg-type: #eff6ff;
+    --bs-table-bg-state: #eff6ff;
+    --bs-table-hover-bg: #eff6ff;
+    --bs-table-accent-bg: #eff6ff;
 }
 
 .quizaccess-triview-sessions-table tbody tr.triview-session-row.is-selected:hover > td,
 .quizaccess-triview-sessions-table tbody tr.quizaccess-triview-session-row.is-selected:hover > td {
-    background-color: #E4EEFF;
-    --bs-table-bg-type: #E4EEFF;
-    --bs-table-bg-state: #E4EEFF;
-    --bs-table-hover-bg: #E4EEFF;
-    --bs-table-accent-bg: #E4EEFF;
+    background-color: #e4eeff;
+    --bs-table-bg-type: #e4eeff;
+    --bs-table-bg-state: #e4eeff;
+    --bs-table-hover-bg: #e4eeff;
+    --bs-table-accent-bg: #e4eeff;
 }
 
 .quizaccess-triview-sessions-table tbody tr.is-selected > td:first-child {
-    box-shadow: inset 4px 0 0 #2563EB;
+    box-shadow: inset 4px 0 0 #2563eb;
 }
 
 .quizaccess-triview-empty-timeline {
@@ -2003,7 +2025,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     margin-bottom: 1rem;
     border: 1px solid #bfdbfe;
     border-radius: 0.65rem;
-    background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+    background: linear-gradient(180deg, #f8fafc 0%, #fff 100%);
 }
 
 .quizaccess-triview-context-top {
@@ -2052,27 +2074,27 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     color: #475569;
 }
 
-.quizaccess-triview-report .quizaccess-triview-close-session-btn,
-.quizaccess-triview-close-session-btn {
-    background-color: #152740 !important;
-    color: #FFFFFF !important;
-    border: 1px solid #152740 !important;
-    border-radius: 8px !important;
-    font-weight: 600 !important;
-    padding: 7px 14px !important;
+#quizaccess-triview-report-root .quizaccess-triview-close-session-btn,
+.quizaccess-triview-report .quizaccess-triview-close-session-btn {
+    background-color: #152740;
+    color: #fff;
+    border: 1px solid #152740;
+    border-radius: 8px;
+    font-weight: 600;
+    padding: 7px 14px;
     white-space: nowrap;
     flex-shrink: 0;
     text-decoration: none;
     transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
+#quizaccess-triview-report-root .quizaccess-triview-close-session-btn:hover,
+#quizaccess-triview-report-root .quizaccess-triview-close-session-btn:focus-visible,
 .quizaccess-triview-report .quizaccess-triview-close-session-btn:hover,
-.quizaccess-triview-report .quizaccess-triview-close-session-btn:focus-visible,
-.quizaccess-triview-close-session-btn:hover,
-.quizaccess-triview-close-session-btn:focus-visible {
-    background-color: #0F1D30 !important;
-    border-color: #0F1D30 !important;
-    color: #FFFFFF !important;
+.quizaccess-triview-report .quizaccess-triview-close-session-btn:focus-visible {
+    background-color: #0f1d30;
+    border-color: #0f1d30;
+    color: #fff;
     text-decoration: none;
 }
 
@@ -2091,7 +2113,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     padding: 0.32rem 0.78rem;
     border-radius: 9999px;
     border: 1px solid #cbd5e1;
-    background-color: #ffffff;
+    background-color: #fff;
     color: #334155;
     font-size: 0.82rem;
     font-weight: 600;
@@ -2109,13 +2131,13 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 .quizaccess-triview-quick-pill.is-active {
     background-color: #2563eb;
     border-color: #2563eb;
-    color: #ffffff;
+    color: #fff;
 }
 
 .quizaccess-triview-quick-pill.is-active:hover {
     background-color: #1d4ed8;
     border-color: #1d4ed8;
-    color: #ffffff;
+    color: #fff;
 }
 
 .quizaccess-triview-quick-pill.is-incident-pill:not(.is-active) {
@@ -2127,7 +2149,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 .quizaccess-triview-quick-pill.is-incident-pill.is-active {
     background-color: #dc2626;
     border-color: #dc2626;
-    color: #ffffff;
+    color: #fff;
 }
 
 .quizaccess-triview-pagination {
@@ -2163,7 +2185,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 .quizaccess-triview-ev-card {
     border: 1px solid #cbd5e1;
     border-radius: 0.55rem;
-    background-color: #ffffff;
+    background-color: #fff;
     padding: 0.75rem;
     display: flex;
     flex-direction: column;
@@ -2245,7 +2267,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     padding: 0.85rem 0.75rem;
     border-radius: 0.45rem;
     border: 1px solid #fecaca;
-    background-color: #ffffff;
+    background-color: #fff;
 }
 
 .quizaccess-triview-audio-wave {
@@ -2357,7 +2379,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     max-width: 960px;
     width: 100%;
     border-radius: 0.65rem;
-    background-color: #ffffff;
+    background-color: #fff;
     overflow: hidden;
     box-shadow: 0 24px 50px rgba(0, 0, 0, 0.45);
 }
@@ -2451,7 +2473,7 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 
 .quizaccess-triview-lightbox-nav:hover:not(:disabled) {
     background-color: rgba(30, 41, 59, 0.96);
-    border-color: #ffffff;
+    border-color: #fff;
 }
 
 .quizaccess-triview-lightbox-nav:focus-visible {

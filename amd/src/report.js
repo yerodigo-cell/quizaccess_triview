@@ -176,9 +176,12 @@ export const init = () => {
         if (!url || preloadedUrls.has(url)) {
             return;
         }
-        const ImageCtor = (typeof window.Image === 'function')
-            ? window.Image
-            : (typeof Image === 'function' ? Image : null);
+        let ImageCtor = null;
+        if (typeof window.Image === 'function') {
+            ImageCtor = window.Image;
+        } else if (typeof Image === 'function') {
+            ImageCtor = Image;
+        }
         if (!ImageCtor) {
             return;
         }

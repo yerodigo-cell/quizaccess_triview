@@ -589,19 +589,23 @@ const runParsedQuestionAmdCalls = (parsedDoc) => {
 };
 
 /**
- * Initializes live proctoring guard on mod-quiz-attempt.
+ * Safely calls play() on a video element while swallowing autoplay rejections.
  *
- * @param {Object} config Server-provided configuration object.
+ * @param {HTMLVideoElement|null} videoEl Video element to play.
  */
-export const init = (config) => {
-    if (window.__triviewAttemptGuardInitialized) {
-        return;
+const safePlayVideo = (videoEl) => {
+    if (videoEl && typeof videoEl.play === 'function') {
+        videoEl.play().catch(() => null);
     }
-    window.__triviewAttemptGuardInitialized = true;
+};
 
-    const cmid = Number(config.cmid) || 0;
-    const attemptid = Number(config.attemptid) || 0;
-    const sessionid = Number(config.sessionid) || 0;
+/**
+ * Normalizes server-provided attempt guard configuration flags and defaults.
+ *
+ * @param {Object} config Raw configuration passed from PHP.
+ * @returns {Object} Normalized configuration object.
+ */
+const parseGuardConfig = (config) => {
     const reqWebcam = Boolean(config.reqwebcam);
     const reqScreen = Boolean(config.reqscreen);
     const reqSidecam = Boolean(config.reqsidecam);
@@ -617,19 +621,50 @@ export const init = (config) => {
         Boolean(config.isfallbackmobile) ||
         (reqScreen && isMobileDevice && !hasDisplayMedia)
     );
-    let reqScreenEffective = reqScreen && !initialFallbackMobile;
+    const reqScreenEffective = reqScreen && !initialFallbackMobile;
     const audioSensitivity = Object.prototype.hasOwnProperty.call(AUDIO_THRESHOLDS, config.audiosensitivity)
         ? config.audiosensitivity
         : 'medium';
-    const strictMonitor = Boolean(config.strictmonitor);
-    const shotInterval = Math.max(10, Number(config.shotinterval) || 30);
     const strings = config.strings || {};
+    const initialSidecamOk = !reqSidecam || Boolean(config.sidecampaired);
 
-    if (cmid <= 0 || sessionid <= 0) {
-        window.console.error('[quizaccess_triview] Invalid guard configuration (missing cmid or sessionid):', config);
-        return;
+    let initialLockReason = '';
+    if (reqScreenEffective) {
+        initialLockReason = strings.screenPrompt || 'Please share your entire monitor to begin answering the exam.';
+    } else if (!initialSidecamOk) {
+        initialLockReason = strings.lockMessageHeartbeat || 'Mobile side camera heartbeat timed out.';
     }
 
+    return {
+        cmid: Number(config.cmid) || 0,
+        attemptid: Number(config.attemptid) || 0,
+        sessionid: Number(config.sessionid) || 0,
+        reqWebcam,
+        reqScreen,
+        reqSidecam,
+        reqAudio,
+        reqFocus,
+        reqClipboard,
+        canUseMobileFallback,
+        isMobileDevice,
+        initialFallbackMobile,
+        reqScreenEffective,
+        audioSensitivity,
+        strictMonitor: Boolean(config.strictmonitor),
+        shotInterval: Math.max(10, Number(config.shotinterval) || 30),
+        strings,
+        initialSidecamOk,
+        initialLockReason,
+    };
+};
+
+/**
+ * Loads persisted per-session UI state and alert counters from sessionStorage.
+ *
+ * @param {number} sessionid TriView session ID.
+ * @returns {Object} Stored counters and minimized camera preference.
+ */
+const loadGuardSessionCounters = (sessionid) => {
     let initialCamMinimized = false;
     let initialFocusCount = 0;
     let initialClipboardCount = 0;
@@ -656,8 +691,101 @@ export const init = (config) => {
         initialFocusCount = 0;
         initialClipboardCount = 0;
     }
+    return {initialCamMinimized, initialFocusCount, initialClipboardCount};
+};
 
-    const initialSidecamOk = !reqSidecam || Boolean(config.sidecampaired);
+const LOCK_OVERLAY_STRING_DEFAULTS = {
+    hudtitle: ['hudTitle', 'TriView Active'],
+    hudcamlive: ['hudCamLive', 'LIVE'],
+    hudcamhide: ['hudCamHide', 'Minimize camera preview'],
+    hudcamshow: ['hudCamShow', 'Show camera preview'],
+    hudcamtoggle: ['hudCamToggle', 'Camera preview'],
+    hudmiclabel: ['hudMicLabel', 'Mic'],
+    statusok: ['statusOk', 'Active'],
+    statuspending: ['statusPending', 'Pending'],
+    locksubtitle: ['lockSubtitle', 'Monitoring source interrupted'],
+    lockstatusheading: ['lockStatusHeading', 'Monitoring status'],
+    webcamlabel: ['webcamLabel', 'Front webcam'],
+    screenlabel: ['screenLabel', 'Entire screen'],
+    sidecamlabel: ['sidecamLabel', 'Mobile side camera'],
+    audiolabel: ['audioLabel', 'Audio clips'],
+    actionscreen: ['actionScreen', 'Share entire screen to start / continue'],
+    actionwebcam: ['actionWebcam', 'Reactivate front webcam'],
+    actionaudio: ['actionAudio', 'Reactivate microphone'],
+    actionexit: ['actionExit', 'Back to quiz'],
+    actionfocusack: ['focusAckBtn', 'Understood, return to exam'],
+    closeexit: ['closeExit', 'Exit to quiz page'],
+    sidecamtitle: ['sidecamTitle', 'Reconnect your mobile side camera'],
+    sidecamhint: ['sidecamHint', 'If you closed the tab on your phone, scan this QR code to reconnect.'],
+    sidecamqrloading: ['sidecamQrLoading', 'Generating reconnection QR code...'],
+    sidecamrefreshqr: ['sidecamRefreshQr', 'Show / Regenerate QR code'],
+    clipboardtoast: ['clipboardToast', 'Copy, paste, right-click, and printing are disabled by TriView Proctor.'],
+};
+
+/**
+ * Builds the Mustache template context for quizaccess_triview/lock_overlay.
+ *
+ * @param {Object} cfg Normalized guard configuration.
+ * @param {Object} state Mutable guard state.
+ * @returns {Object} Template context object.
+ */
+const buildLockOverlayContext = (cfg, state) => {
+    const strings = cfg.strings;
+    const context = {};
+    Object.keys(LOCK_OVERLAY_STRING_DEFAULTS).forEach((tplKey) => {
+        const [strKey, fallback] = LOCK_OVERLAY_STRING_DEFAULTS[tplKey];
+        context[tplKey] = strings[strKey] || fallback;
+    });
+    context.showinitially = cfg.reqScreenEffective || !cfg.initialSidecamOk;
+    context.locktitle = cfg.reqScreenEffective
+        ? (strings.screenTitle || strings.lockTitle || 'Entire screen sharing required')
+        : (strings.lockTitle || 'Exam Paused');
+    context.lockmessage = state.lockReason || '';
+    context.reqwebcam = cfg.reqWebcam;
+    context.reqscreen = cfg.reqScreenEffective;
+    context.reqsidecam = cfg.reqSidecam;
+    context.reqaudio = cfg.reqAudio;
+    return context;
+};
+
+/**
+ * Initializes live proctoring guard on mod-quiz-attempt.
+ *
+ * @param {Object} config Server-provided configuration object.
+ */
+export const init = (config) => {
+    if (window.__triviewAttemptGuardInitialized) {
+        return;
+    }
+    window.__triviewAttemptGuardInitialized = true;
+
+    const cfg = parseGuardConfig(config);
+    const {
+        cmid,
+        attemptid,
+        sessionid,
+        reqWebcam,
+        reqSidecam,
+        reqAudio,
+        reqFocus,
+        reqClipboard,
+        canUseMobileFallback,
+        isMobileDevice,
+        initialFallbackMobile,
+        audioSensitivity,
+        strictMonitor,
+        shotInterval,
+        strings,
+        initialSidecamOk,
+    } = cfg;
+    let reqScreenEffective = cfg.reqScreenEffective;
+
+    if (cmid <= 0 || sessionid <= 0) {
+        window.console.error('[quizaccess_triview] Invalid guard configuration (missing cmid or sessionid):', config);
+        return;
+    }
+
+    const {initialCamMinimized, initialFocusCount, initialClipboardCount} = loadGuardSessionCounters(sessionid);
 
     const state = {
         webcamOk: !reqWebcam,
@@ -704,9 +832,7 @@ export const init = (config) => {
         refreshClipboardIframes: null,
         examMediaPlaying: false,
         examMediaGraceUntil: 0,
-        lockReason: reqScreenEffective
-            ? (strings.screenPrompt || 'Please share your entire monitor to begin answering the exam.')
-            : (!initialSidecamOk ? (strings.lockMessageHeartbeat || 'Mobile side camera heartbeat timed out.') : ''),
+        lockReason: cfg.initialLockReason,
         webcamStream: null,
         webcamVideo: null,
         screenStream: null,
@@ -805,7 +931,7 @@ export const init = (config) => {
     const resumeAudioContext = () => {
         const ctx = state.audioContext;
         if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-            ctx.resume().catch(() => {});
+            ctx.resume().catch(() => null);
         }
     };
 
@@ -825,7 +951,7 @@ export const init = (config) => {
             return;
         }
         if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-            ctx.resume().catch(() => {});
+            ctx.resume().catch(() => null);
         }
         state.audioGestureHandler = () => {
             if (state.destroyed || state.audioContext !== ctx) {
@@ -833,7 +959,7 @@ export const init = (config) => {
                 return;
             }
             if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-                ctx.resume().catch(() => {});
+                ctx.resume().catch(() => null);
             }
         };
         ['pointerdown', 'keydown', 'click', 'touchstart'].forEach((evt) => {
@@ -927,7 +1053,7 @@ export const init = (config) => {
             }
             state.audioAnalyser = null;
             if (state.audioContext && typeof state.audioContext.close === 'function') {
-                state.audioContext.close().catch(() => {});
+                state.audioContext.close().catch(() => null);
             }
             state.audioContext = null;
             stopStream(state.audioStream);
@@ -965,20 +1091,18 @@ export const init = (config) => {
         if (state.destroyed || !videoEl) {
             return Promise.resolve(null);
         }
-        return captureFrameAsWebP(videoEl, sourceType).then((dataUri) => {
-            return Promise.resolve(Ajax.call([{
-                methodname: 'quizaccess_triview_upload_capture',
-                args: {
-                    cmid,
-                    sessionid,
-                    sourcetype: sourceType,
-                    imagedata: dataUri,
-                    attemptid,
-                    incidentflag: incidentFlag ? 1 : 0,
-                    notes: notes || '',
-                },
-            }])[0]);
-        }).catch((err) => {
+        return captureFrameAsWebP(videoEl, sourceType).then((dataUri) => Ajax.call([{
+            methodname: 'quizaccess_triview_upload_capture',
+            args: {
+                cmid,
+                sessionid,
+                sourcetype: sourceType,
+                imagedata: dataUri,
+                attemptid,
+                incidentflag: incidentFlag ? 1 : 0,
+                notes: notes || '',
+            },
+        }])[0]).catch((err) => {
             window.console.error(`[quizaccess_triview] upload_capture (${sourceType}) failed:`, err);
             if (incidentFlag) {
                 throw err;
@@ -1067,10 +1191,9 @@ export const init = (config) => {
             hudCamVideo &&
             hudCamVideo.srcObject &&
             hudCamVideo.paused &&
-            !hudCamVideo.ended &&
-            typeof hudCamVideo.play === 'function'
+            !hudCamVideo.ended
         ) {
-            hudCamVideo.play().catch(() => {});
+            safePlayVideo(hudCamVideo);
         }
     };
 
@@ -1119,8 +1242,10 @@ export const init = (config) => {
         } catch (err) {
             // Ignore storage quota or private mode errors.
         }
-        state.focusLockMessage = strings.focusAlertMessage ||
-            'You left the exam window or switched browser tabs. Leaving the exam environment has been recorded as an integrity alert.';
+        state.focusLockMessage = strings.focusAlertMessage || (
+            'You left the exam window or switched browser tabs. ' +
+            'Leaving the exam environment has been recorded as an integrity alert.'
+        );
 
         let noteTemplate = strings.focusIncidentNoteBlur ||
             'Exam window lost focus or student clicked outside the exam (exit #{count}).';
@@ -1260,20 +1385,7 @@ export const init = (config) => {
             (Date.now() - state.lastEditableBlurAt) < MOBILE_KEYBOARD_GRACE_MS
         );
 
-        const evaluateSplitScreen = () => {
-            if (state.destroyed || state.leavingAttempt || !state.isFallbackMobile || document.hidden) {
-                return;
-            }
-            const curW = window.innerWidth || 0;
-            const curH = window.innerHeight || 0;
-            if (curW <= 0 || curH <= 0) {
-                return;
-            }
-            const orientKey = curW >= curH ? 'landscape' : 'portrait';
-            const expected = getExpectedScreenDims();
-            const baseline = baselines[orientationKey];
-            const keyboardOpen = isVirtualKeyboardLikelyOpen();
-
+        const isViewportSplitReduced = (curW, curH, expected, baseline, keyboardOpen) => {
             const widthReducedVsScreen = expected.width > 0 && curW < (expected.width * 0.78);
             const heightReducedVsScreen = expected.height > 0 && curH < (expected.height * 0.62);
             const widthReducedVsBaseline = baseline.width > 0 && curW < (baseline.width * 0.78);
@@ -1283,16 +1395,31 @@ export const init = (config) => {
                 baseline.width = Math.max(baseline.width, curW);
                 baseline.height = Math.max(baseline.height, curH);
             }
+            if (widthReducedVsScreen || widthReducedVsBaseline) {
+                return true;
+            }
+            return !keyboardOpen && (heightReducedVsScreen || heightReducedVsBaseline);
+        };
+
+        const evaluateSplitScreen = () => {
+            if (state.destroyed || state.leavingAttempt || !state.isFallbackMobile || document.hidden) {
+                return;
+            }
+            const curW = window.innerWidth || 0;
+            const curH = window.innerHeight || 0;
+            if (curW <= 0 || curH <= 0) {
+                return;
+            }
+            const orientationKey = curW >= curH ? 'landscape' : 'portrait';
+            const expected = getExpectedScreenDims();
+            const baseline = baselines[orientationKey];
+            const keyboardOpen = isVirtualKeyboardLikelyOpen();
+            const splitReduced = isViewportSplitReduced(curW, curH, expected, baseline, keyboardOpen);
 
             if (!isFocusGuardArmed() || state.focusAlertOpen || state.focusCurrentlyAway) {
                 return;
             }
-
-            if (widthReducedVsScreen || widthReducedVsBaseline) {
-                triggerFocusLoss('split_screen');
-                return;
-            }
-            if (!keyboardOpen && (heightReducedVsScreen || heightReducedVsBaseline)) {
+            if (splitReduced) {
                 triggerFocusLoss('split_screen');
             }
         };
@@ -1528,7 +1655,8 @@ export const init = (config) => {
             contextmenu: strings.clipboardNoteContextmenu || 'Blocked right-click context menu (total blocked actions: {count}).',
             print: strings.clipboardNotePrint || 'Blocked print/save page shortcut (total blocked actions: {count}).',
             shortcut: strings.clipboardNoteShortcut || 'Blocked restricted browser shortcut (total blocked actions: {count}).',
-            drop: strings.clipboardNoteDrop || 'Blocked external text or file drop into answer field (total blocked actions: {count}).',
+            drop: strings.clipboardNoteDrop ||
+                'Blocked external text or file drop into answer field (total blocked actions: {count}).',
         };
         const template = noteMap[actionKind] || noteMap.shortcut;
         const humanNote = template.replace('{count}', String(state.clipboardTotalCount));
@@ -1856,18 +1984,7 @@ export const init = (config) => {
         };
     };
 
-    syncOverlayUI = () => {
-        const sourcesOk = state.webcamOk && state.screenOk && state.sidecamOk && state.audioOk;
-        const allOk = sourcesOk && !state.focusAlertOpen;
-        document.body.classList.toggle('quizaccess-triview-locked', !allOk);
-
-        updateHudMicUI(0, AUDIO_THRESHOLDS[audioSensitivity] || AUDIO_THRESHOLDS.medium);
-        syncHudWebcamUI();
-
-        if (!overlayEl) {
-            return;
-        }
-
+    const syncOverlayChannelBadges = () => {
         const webcamPending = reqWebcam && !state.webcamOk && !state.webcamInitialized && !state.incidentOpen.webcam;
         const screenPending = reqScreenEffective && !state.screenOk && !state.screenInitialized && !state.incidentOpen.screen;
         const sidecamPending = reqSidecam && !state.sidecamOk && !state.incidentOpen.sidecam;
@@ -1877,7 +1994,9 @@ export const init = (config) => {
         setChannelBadge('screen', state.screenOk, screenPending);
         setChannelBadge('sidecam', state.sidecamOk, sidecamPending);
         setChannelBadge('audio', state.audioOk, audioPending);
+    };
 
+    const syncOverlayActionControls = (allOk) => {
         if (hudDot) {
             hudDot.classList.toggle('is-paused', !allOk);
         }
@@ -1885,7 +2004,6 @@ export const init = (config) => {
             hudState.textContent = allOk ? '' : (strings.statusPaused || 'Interrupted');
             hudState.classList.toggle('quizaccess-triview-hidden', allOk);
         }
-
         if (screenBtn) {
             screenBtn.classList.toggle('quizaccess-triview-hidden', !(reqScreenEffective && !state.screenOk));
         }
@@ -1902,23 +2020,9 @@ export const init = (config) => {
                 refreshMobileQr(false);
             }
         }
+    };
 
-        if (allOk) {
-            if (focusBoxEl && focusCountEl) {
-                focusCountEl.textContent = '';
-                focusBoxEl.classList.add('quizaccess-triview-hidden');
-            }
-            if (focusAckBtn) {
-                focusAckBtn.classList.add('quizaccess-triview-hidden');
-            }
-            overlayEl.classList.add('quizaccess-triview-hidden');
-            return;
-        }
-
-        const isInitialScreenPrompt = !state.screenInitialized && reqScreenEffective && !state.screenOk && !state.incidentOpen.screen;
-        const isFocusAlert = Boolean(state.focusAlertOpen && !isInitialScreenPrompt);
-        const isFocusOnlyAlert = Boolean(isFocusAlert && sourcesOk);
-
+    const syncOverlayLockTitle = (isInitialScreenPrompt, isFocusOnlyAlert) => {
         if (lockTitleEl) {
             if (isInitialScreenPrompt) {
                 lockTitleEl.textContent = strings.screenTitle || strings.lockTitle || 'Entire screen sharing required';
@@ -1940,10 +2044,18 @@ export const init = (config) => {
                 lockSubtitleEl.classList.remove('quizaccess-triview-hidden');
             }
         }
+    };
+
+    const syncOverlayLockDetails = (isFocusAlert, isFocusOnlyAlert) => {
         if (lockMsgEl) {
-            lockMsgEl.textContent = isFocusOnlyAlert
-                ? (state.focusLockMessage || strings.focusAlertMessage || '')
-                : (state.lockReason || (state.focusAlertOpen ? state.focusLockMessage : '') || strings.screenPrompt || '');
+            let msgText = '';
+            if (isFocusOnlyAlert) {
+                msgText = state.focusLockMessage || strings.focusAlertMessage || '';
+            } else {
+                const fallbackMsg = state.focusAlertOpen ? state.focusLockMessage : '';
+                msgText = state.lockReason || fallbackMsg || strings.screenPrompt || '';
+            }
+            lockMsgEl.textContent = msgText;
         }
         if (focusBoxEl && focusCountEl) {
             if (isFocusAlert) {
@@ -1958,6 +2070,46 @@ export const init = (config) => {
         if (focusAckBtn) {
             focusAckBtn.classList.toggle('quizaccess-triview-hidden', !isFocusAlert);
         }
+    };
+
+    syncOverlayUI = () => {
+        const sourcesOk = state.webcamOk && state.screenOk && state.sidecamOk && state.audioOk;
+        const allOk = sourcesOk && !state.focusAlertOpen;
+        document.body.classList.toggle('quizaccess-triview-locked', !allOk);
+
+        updateHudMicUI(0, AUDIO_THRESHOLDS[audioSensitivity] || AUDIO_THRESHOLDS.medium);
+        syncHudWebcamUI();
+
+        if (!overlayEl) {
+            return;
+        }
+
+        syncOverlayChannelBadges();
+        syncOverlayActionControls(allOk);
+
+        if (allOk) {
+            if (focusBoxEl && focusCountEl) {
+                focusCountEl.textContent = '';
+                focusBoxEl.classList.add('quizaccess-triview-hidden');
+            }
+            if (focusAckBtn) {
+                focusAckBtn.classList.add('quizaccess-triview-hidden');
+            }
+            overlayEl.classList.add('quizaccess-triview-hidden');
+            return;
+        }
+
+        const isInitialScreenPrompt = (
+            !state.screenInitialized &&
+            reqScreenEffective &&
+            !state.screenOk &&
+            !state.incidentOpen.screen
+        );
+        const isFocusAlert = Boolean(state.focusAlertOpen && !isInitialScreenPrompt);
+        const isFocusOnlyAlert = Boolean(isFocusAlert && sourcesOk);
+
+        syncOverlayLockTitle(isInitialScreenPrompt, isFocusOnlyAlert);
+        syncOverlayLockDetails(isFocusAlert, isFocusOnlyAlert);
         overlayEl.classList.remove('quizaccess-triview-hidden');
     };
 
@@ -1993,7 +2145,7 @@ export const init = (config) => {
             },
         }])[0]).then((res) => {
             if (state.destroyed) {
-                return;
+                return res;
             }
             state.sidecamQrLoaded = true;
             if (sidecamQrEl) {
@@ -2008,6 +2160,7 @@ export const init = (config) => {
                     sidecamQrEl.appendChild(img);
                 }
             }
+            return res;
         }).catch((err) => {
             window.console.error('[quizaccess_triview] quizaccess_triview_refresh_mobile_qr failed:', err);
             if (sidecamFeedbackEl) {
@@ -2040,7 +2193,7 @@ export const init = (config) => {
             const isOk = sourceType === 'screen' ? state.screenOk : state.webcamOk;
             const video = sourceType === 'screen' ? state.screenVideo : state.webcamVideo;
             const uploadPromise = (isOk && video) ? uploadCapture(sourceType, video) : Promise.resolve();
-            uploadPromise.finally(() => {
+            uploadPromise.catch(() => null).finally(() => {
                 if (!state.destroyed) {
                     scheduleCaptureLoop(sourceType);
                 }
@@ -2062,7 +2215,7 @@ export const init = (config) => {
             const isOk = sourceType === 'screen' ? state.screenOk : state.webcamOk;
             const video = sourceType === 'screen' ? state.screenVideo : state.webcamVideo;
             const initialPromise = (isOk && video) ? uploadCapture(sourceType, video) : Promise.resolve();
-            initialPromise.finally(() => {
+            initialPromise.catch(() => null).finally(() => {
                 if (!state.destroyed) {
                     scheduleCaptureLoop(sourceType);
                 }
@@ -2093,6 +2246,28 @@ export const init = (config) => {
         }
     };
 
+    const computeRemainingLockReason = () => {
+        if (!state.screenOk) {
+            if (!state.screenInitialized && !state.incidentOpen.screen) {
+                return strings.screenPrompt || strings.lockMessageScreen || '';
+            }
+            if (state.incidentOpen.screen && state.lockReason) {
+                return state.lockReason;
+            }
+            return strings.lockMessageScreen || '';
+        }
+        if (!state.webcamOk) {
+            return strings.lockMessageWebcam || '';
+        }
+        if (!state.audioOk) {
+            return strings.lockMessageAudio || '';
+        }
+        if (!state.sidecamOk) {
+            return strings.lockMessageHeartbeat || '';
+        }
+        return '';
+    };
+
     const resolveInterruption = (sourceType) => {
         if (sourceType === 'webcam') {
             state.webcamOk = true;
@@ -2116,19 +2291,7 @@ export const init = (config) => {
             state.incidentOpen[sourceType] = false;
             logIncident(sourceType, 'source_restored', false, '');
         }
-        if (!state.screenOk) {
-            state.lockReason = (!state.screenInitialized && !state.incidentOpen.screen)
-                ? (strings.screenPrompt || strings.lockMessageScreen || '')
-                : (state.incidentOpen.screen ? (state.lockReason || strings.lockMessageScreen || '') : (strings.lockMessageScreen || ''));
-        } else if (!state.webcamOk) {
-            state.lockReason = strings.lockMessageWebcam || '';
-        } else if (!state.audioOk) {
-            state.lockReason = strings.lockMessageAudio || '';
-        } else if (!state.sidecamOk) {
-            state.lockReason = strings.lockMessageHeartbeat || '';
-        } else {
-            state.lockReason = '';
-        }
+        state.lockReason = computeRemainingLockReason();
         syncOverlayUI();
     };
 
@@ -2173,18 +2336,17 @@ export const init = (config) => {
         return bindStreamToVideo(stream, 'webcam').then((video) => {
             if (state.destroyed || state.webcamStream !== stream) {
                 disposeVideo(video);
-                return;
+                return null;
             }
             state.webcamVideo = video;
             state.webcamInitialized = true;
             if (hudCamVideo) {
                 hudCamVideo.srcObject = stream;
-                if (typeof hudCamVideo.play === 'function') {
-                    hudCamVideo.play().catch(() => {});
-                }
+                safePlayVideo(hudCamVideo);
             }
             resolveInterruption('webcam');
             startSourceCaptureCycle('webcam');
+            return video;
         }).catch((err) => {
             window.console.error('[quizaccess_triview] attempt webcam bind failed:', err);
             cleanupSourceMedia('webcam');
@@ -2323,16 +2485,20 @@ export const init = (config) => {
                     resolveInterruption('screen');
                 }
             });
-            return bindStreamToVideo(stream, 'screen').then((video) => {
-                if (state.destroyed || state.screenStream !== stream) {
-                    disposeVideo(video);
-                    return;
-                }
-                state.screenVideo = video;
-                state.screenInitialized = true;
-                resolveInterruption('screen');
-                startSourceCaptureCycle('screen');
-            });
+            return bindStreamToVideo(stream, 'screen');
+        }).then((video) => {
+            if (!video) {
+                return null;
+            }
+            if (state.destroyed || state.screenStream !== video.srcObject) {
+                disposeVideo(video);
+                return null;
+            }
+            state.screenVideo = video;
+            state.screenInitialized = true;
+            resolveInterruption('screen');
+            startSourceCaptureCycle('screen');
+            return video;
         }).catch((err) => {
             const isFallbackError = Boolean(
                 err && (err.name === 'NotSupportedError' || err.name === 'InvalidStateError')
@@ -2373,7 +2539,7 @@ export const init = (config) => {
             },
         }])[0]).then((res) => {
             if (state.destroyed) {
-                return;
+                return res;
             }
             const healthy = !res.expired &&
                 Boolean(res.mobilepaired) &&
@@ -2390,6 +2556,7 @@ export const init = (config) => {
                     strings.lockMessageHeartbeat || 'Mobile side camera heartbeat timed out.'
                 );
             }
+            return res;
         }).catch((err) => {
             window.console.error('[quizaccess_triview] guard get_session_status failed:', err);
         }).finally(() => {
@@ -2431,10 +2598,10 @@ export const init = (config) => {
                     keepalive: true,
                     headers: {'Content-Type': 'application/json'},
                     body,
-                }).catch(() => Promise.resolve(Ajax.call([{
+                }).catch(() => Ajax.call([{
                     methodname: 'quizaccess_triview_upload_capture',
                     args: payload,
-                }])[0]));
+                }])[0]);
             }
         }
         return Promise.resolve(Ajax.call([{
@@ -2532,19 +2699,25 @@ export const init = (config) => {
                 return true;
             }
         }
+        const hasPlayingMediaInDoc = (frameDoc) => {
+            if (!frameDoc || typeof frameDoc.querySelectorAll !== 'function') {
+                return false;
+            }
+            const frameMedia = frameDoc.querySelectorAll('audio, video');
+            for (let j = 0; j < frameMedia.length; j++) {
+                const el = frameMedia[j];
+                if (!isTriviewInternalMedia(el) && !el.paused && !el.ended) {
+                    return true;
+                }
+            }
+            return false;
+        };
         const iframeScope = document.querySelectorAll('#responseform iframe, .que iframe');
         for (let i = 0; i < iframeScope.length; i++) {
             const iframe = iframeScope[i];
             try {
-                const frameDoc = iframe.contentDocument;
-                if (frameDoc && typeof frameDoc.querySelectorAll === 'function') {
-                    const frameMedia = frameDoc.querySelectorAll('audio, video');
-                    for (let j = 0; j < frameMedia.length; j++) {
-                        const el = frameMedia[j];
-                        if (!isTriviewInternalMedia(el) && !el.paused && !el.ended) {
-                            return true;
-                        }
-                    }
+                if (hasPlayingMediaInDoc(iframe.contentDocument)) {
+                    return true;
                 }
             } catch (err) {
                 // Ignore cross-origin iframes safely.
@@ -3148,6 +3321,7 @@ export const init = (config) => {
             try {
                 if (autosave.delay_timer) {
                     window.clearTimeout(autosave.delay_timer);
+                    // eslint-disable-next-line camelcase
                     autosave.delay_timer = null;
                 }
                 autosave.dirty = false;
@@ -3177,7 +3351,7 @@ export const init = (config) => {
         if (window.MathJax) {
             try {
                 if (typeof window.MathJax.typesetPromise === 'function') {
-                    window.MathJax.typesetPromise([form]).catch(() => {});
+                    window.MathJax.typesetPromise([form]).catch(() => null);
                 } else if (window.MathJax.Hub && typeof window.MathJax.Hub.Queue === 'function') {
                     window.MathJax.Hub.Queue(['Typeset', window.MathJax.Hub, form]);
                 }
@@ -3247,7 +3421,7 @@ export const init = (config) => {
     const navigateAwaySafely = (form, targetUrl) => {
         state.leavingAttempt = true;
         markFormClean(form);
-        flushAudioClipIfReady(AUDIO_PARTIAL_MIN_MS, false).finally(() => {
+        flushAudioClipIfReady(AUDIO_PARTIAL_MIN_MS, false).catch(() => null).finally(() => {
             window.location.href = targetUrl;
         });
     };
@@ -3309,7 +3483,7 @@ export const init = (config) => {
         }
         markFormClean(form);
         state.spaBypassSubmit = true;
-        flushAudioClipIfReady(AUDIO_PARTIAL_MIN_MS, false).finally(() => {
+        flushAudioClipIfReady(AUDIO_PARTIAL_MIN_MS, false).catch(() => null).finally(() => {
             window.HTMLFormElement.prototype.submit.call(form);
         });
     };
@@ -3337,6 +3511,7 @@ export const init = (config) => {
         });
 
         const actionUrl = form.getAttribute('action') || window.location.href;
+        let finalUrl = window.location.href;
         window.fetch(actionUrl, {
             method: 'POST',
             body: formData,
@@ -3344,19 +3519,20 @@ export const init = (config) => {
             redirect: 'follow',
         }).then((response) => {
             if (!response || !response.ok) {
-                throw new Error(`HTTP ${response ? response.status : 'network error'}`);
+                const statusText = response ? response.status : 'network error';
+                throw new Error(`HTTP ${statusText}`);
             }
-            const finalUrl = response.url || window.location.href;
+            finalUrl = response.url || window.location.href;
             if (finalUrl.indexOf('mod/quiz/attempt.php') === -1) {
                 navigateAwaySafely(form, finalUrl);
                 return null;
             }
-            return response.text().then((html) => {
-                const swapped = swapAttemptFromHtml(html, finalUrl, true);
-                if (!swapped) {
-                    navigateAwaySafely(form, finalUrl);
-                }
-            });
+            return response.text();
+        }).then((html) => {
+            if (html !== null && !swapAttemptFromHtml(html, finalUrl, true)) {
+                navigateAwaySafely(form, finalUrl);
+            }
+            return html;
         }).catch((err) => {
             window.console.warn('[quizaccess_triview] SPA attempt navigation fallback:', err);
             fallbackNativeSubmit(form, submitter);
@@ -3372,28 +3548,32 @@ export const init = (config) => {
     };
 
     const performSpaGet = (targetUrl) => {
-        if (state.spaNavigating || state.destroyed || typeof window.fetch !== 'function' || typeof window.DOMParser !== 'function') {
+        const spaUnsupported = typeof window.fetch !== 'function' || typeof window.DOMParser !== 'function';
+        if (state.spaNavigating || state.destroyed || spaUnsupported) {
             return;
         }
         state.spaNavigating = true;
+        let finalUrl = targetUrl;
         window.fetch(targetUrl, {
             method: 'GET',
             credentials: 'same-origin',
             redirect: 'follow',
         }).then((response) => {
             if (!response || !response.ok) {
-                throw new Error(`HTTP ${response ? response.status : 'network error'}`);
+                const statusText = response ? response.status : 'network error';
+                throw new Error(`HTTP ${statusText}`);
             }
-            const finalUrl = response.url || targetUrl;
+            finalUrl = response.url || targetUrl;
             if (finalUrl.indexOf('mod/quiz/attempt.php') === -1) {
                 navigateAwaySafely(document.getElementById('responseform'), finalUrl);
                 return null;
             }
-            return response.text().then((html) => {
-                if (!swapAttemptFromHtml(html, finalUrl, false)) {
-                    navigateAwaySafely(document.getElementById('responseform'), finalUrl);
-                }
-            });
+            return response.text();
+        }).then((html) => {
+            if (html !== null && !swapAttemptFromHtml(html, finalUrl, false)) {
+                navigateAwaySafely(document.getElementById('responseform'), finalUrl);
+            }
+            return html;
         }).catch(() => {
             navigateAwaySafely(document.getElementById('responseform'), targetUrl);
         }).finally(() => {
@@ -3406,6 +3586,17 @@ export const init = (config) => {
             return;
         }
         state.spaInitialized = true;
+
+        const isFinishingAttemptSubmit = (form, action, submitter) => {
+            const thisPageInput = form.querySelector('input[name="thispage"]');
+            const nextPageInput = form.querySelector('input[name="nextpage"]');
+            const thisPageVal = thisPageInput ? String(thisPageInput.value) : '';
+            const nextPageVal = nextPageInput ? String(nextPageInput.value) : '';
+            return (thisPageVal === '-1') ||
+                (action.indexOf('summary.php') !== -1) ||
+                (submitter && submitter.name === 'next' && nextPageVal === '-1') ||
+                (submitter && submitter.name === 'finishattempt');
+        };
 
         const onSubmitCapture = (e) => {
             const form = e.target;
@@ -3423,17 +3614,7 @@ export const init = (config) => {
             }
 
             const submitter = e.submitter || document.activeElement;
-            const thisPageInput = form.querySelector('input[name="thispage"]');
-            const nextPageInput = form.querySelector('input[name="nextpage"]');
-            const thisPageVal = thisPageInput ? String(thisPageInput.value) : '';
-            const nextPageVal = nextPageInput ? String(nextPageInput.value) : '';
-
-            const isFinishing = (thisPageVal === '-1') ||
-                (action.indexOf('summary.php') !== -1) ||
-                (submitter && submitter.name === 'next' && nextPageVal === '-1') ||
-                (submitter && submitter.name === 'finishattempt');
-
-            if (isFinishing) {
+            if (isFinishingAttemptSubmit(form, action, submitter)) {
                 state.leavingAttempt = true;
                 if (state.audioRecording && (Date.now() - state.audioRecordingStartedAt >= AUDIO_PARTIAL_MIN_MS)) {
                     e.preventDefault();
@@ -3455,7 +3636,8 @@ export const init = (config) => {
             if (e.defaultPrevented || state.destroyed || !e.target || typeof e.target.closest !== 'function') {
                 return;
             }
-            const summaryLink = e.target.closest('a.endtestlink, #mod_quiz_navblock a[href*="summary.php"], a[href*="mod/quiz/summary.php"]');
+            const summarySelector = 'a.endtestlink, #mod_quiz_navblock a[href*="summary.php"], a[href*="mod/quiz/summary.php"]';
+            const summaryLink = e.target.closest(summarySelector);
             if (summaryLink) {
                 state.leavingAttempt = true;
                 return;
@@ -3512,101 +3694,38 @@ export const init = (config) => {
         };
     };
 
-    const tplContext = {
-        hudtitle: strings.hudTitle || 'TriView Active',
-        hudcamlive: strings.hudCamLive || 'LIVE',
-        hudcamhide: strings.hudCamHide || 'Minimize camera preview',
-        hudcamshow: strings.hudCamShow || 'Show camera preview',
-        hudcamtoggle: strings.hudCamToggle || 'Camera preview',
-        hudmiclabel: strings.hudMicLabel || 'Mic',
-        statusok: strings.statusOk || 'Active',
-        statuspending: strings.statusPending || 'Pending',
-        showinitially: reqScreenEffective || !initialSidecamOk,
-        locktitle: reqScreenEffective
-            ? (strings.screenTitle || strings.lockTitle || 'Entire screen sharing required')
-            : (strings.lockTitle || 'Exam Paused'),
-        locksubtitle: strings.lockSubtitle || 'Monitoring source interrupted',
-        lockstatusheading: strings.lockStatusHeading || 'Monitoring status',
-        lockmessage: state.lockReason || '',
-        reqwebcam: reqWebcam,
-        reqscreen: reqScreenEffective,
-        reqsidecam: reqSidecam,
-        reqaudio: reqAudio,
-        webcamlabel: strings.webcamLabel || 'Front webcam',
-        screenlabel: strings.screenLabel || 'Entire screen',
-        sidecamlabel: strings.sidecamLabel || 'Mobile side camera',
-        audiolabel: strings.audioLabel || 'Audio clips',
-        actionscreen: strings.actionScreen || 'Share entire screen to start / continue',
-        actionwebcam: strings.actionWebcam || 'Reactivate front webcam',
-        actionaudio: strings.actionAudio || 'Reactivate microphone',
-        actionexit: strings.actionExit || 'Back to quiz',
-        actionfocusack: strings.focusAckBtn || 'Understood, return to exam',
-        closeexit: strings.closeExit || 'Exit to quiz page',
-        sidecamtitle: strings.sidecamTitle || 'Reconnect your mobile side camera',
-        sidecamhint: strings.sidecamHint ||
-            'If you closed the tab on your phone, scan this QR code to reconnect.',
-        sidecamqrloading: strings.sidecamQrLoading || 'Generating reconnection QR code...',
-        sidecamrefreshqr: strings.sidecamRefreshQr || 'Show / Regenerate QR code',
-        clipboardtoast: strings.clipboardToast || 'Copy, paste, right-click, and printing are disabled by TriView Proctor.',
-    };
+    const tplContext = buildLockOverlayContext(cfg, state);
 
-    setupClipboardGuard();
-
-    // Wrap Templates.render jQuery.Deferred in Promise.resolve before chaining.
-    Promise.resolve(Templates.render('quizaccess_triview/lock_overlay', tplContext)).then((html) => {
-        if (preLockShield && preLockShield.parentNode) {
-            preLockShield.parentNode.removeChild(preLockShield);
-            preLockShield = null;
-        }
-        if (state.destroyed) {
-            return;
-        }
-        const wrapper = document.createElement('div');
-        wrapper.innerHTML = html;
-        overlayRoot = wrapper.firstElementChild;
-        if (!overlayRoot) {
-            return;
-        }
-        const tempToast = document.getElementById('quizaccess-triview-clipboard-toast');
-        let restoreToastVisible = false;
-        if (tempToast) {
-            restoreToastVisible = tempToast.classList.contains('is-visible') &&
-                !tempToast.classList.contains('quizaccess-triview-hidden');
-            if (tempToast.parentNode) {
-                tempToast.parentNode.removeChild(tempToast);
-            }
-        }
-        document.body.appendChild(overlayRoot);
-
-        overlayEl = overlayRoot.querySelector('[data-role="lock-overlay"]');
-        lockTitleEl = overlayRoot.querySelector('[data-role="lock-title"]');
-        lockSubtitleEl = overlayRoot.querySelector('[data-role="lock-subtitle"]');
-        lockMsgEl = overlayRoot.querySelector('[data-role="lock-message"]');
-        focusBoxEl = overlayRoot.querySelector('[data-role="lock-focus-box"]');
-        focusCountEl = overlayRoot.querySelector('[data-role="lock-focus-count"]');
-        focusAckBtn = overlayRoot.querySelector('[data-role="lock-focus-ack-btn"]');
-        screenBtn = overlayRoot.querySelector('[data-role="lock-screen-btn"]');
-        webcamBtn = overlayRoot.querySelector('[data-role="lock-webcam-btn"]');
-        audioBtn = overlayRoot.querySelector('[data-role="lock-audio-btn"]');
-        sidecamBoxEl = overlayRoot.querySelector('[data-role="lock-sidecam-box"]');
-        sidecamQrEl = overlayRoot.querySelector('[data-role="lock-sidecam-qr"]');
-        sidecamRefreshBtn = overlayRoot.querySelector('[data-role="lock-sidecam-refresh-btn"]');
-        sidecamFeedbackEl = overlayRoot.querySelector('[data-role="lock-sidecam-feedback"]');
-        hudDot = overlayRoot.querySelector('[data-role="hud-dot"]');
-        hudState = overlayRoot.querySelector('[data-role="hud-state"]');
-        hudCamCard = overlayRoot.querySelector('[data-role="hud-cam-card"]');
-        hudCamVideo = overlayRoot.querySelector('[data-role="hud-cam-video"]');
-        hudCamToggleBtn = overlayRoot.querySelector('[data-role="hud-cam-toggle"]');
-        hudMicEl = overlayRoot.querySelector('[data-role="hud-mic"]');
-        hudMicDot = overlayRoot.querySelector('[data-role="hud-mic-dot"]');
-        hudMicLabel = overlayRoot.querySelector('[data-role="hud-mic-label"]');
+    const bindOverlayDomAndEvents = (rootEl, restoreToastVisible) => {
+        overlayEl = rootEl.querySelector('[data-role="lock-overlay"]');
+        lockTitleEl = rootEl.querySelector('[data-role="lock-title"]');
+        lockSubtitleEl = rootEl.querySelector('[data-role="lock-subtitle"]');
+        lockMsgEl = rootEl.querySelector('[data-role="lock-message"]');
+        focusBoxEl = rootEl.querySelector('[data-role="lock-focus-box"]');
+        focusCountEl = rootEl.querySelector('[data-role="lock-focus-count"]');
+        focusAckBtn = rootEl.querySelector('[data-role="lock-focus-ack-btn"]');
+        screenBtn = rootEl.querySelector('[data-role="lock-screen-btn"]');
+        webcamBtn = rootEl.querySelector('[data-role="lock-webcam-btn"]');
+        audioBtn = rootEl.querySelector('[data-role="lock-audio-btn"]');
+        sidecamBoxEl = rootEl.querySelector('[data-role="lock-sidecam-box"]');
+        sidecamQrEl = rootEl.querySelector('[data-role="lock-sidecam-qr"]');
+        sidecamRefreshBtn = rootEl.querySelector('[data-role="lock-sidecam-refresh-btn"]');
+        sidecamFeedbackEl = rootEl.querySelector('[data-role="lock-sidecam-feedback"]');
+        hudDot = rootEl.querySelector('[data-role="hud-dot"]');
+        hudState = rootEl.querySelector('[data-role="hud-state"]');
+        hudCamCard = rootEl.querySelector('[data-role="hud-cam-card"]');
+        hudCamVideo = rootEl.querySelector('[data-role="hud-cam-video"]');
+        hudCamToggleBtn = rootEl.querySelector('[data-role="hud-cam-toggle"]');
+        hudMicEl = rootEl.querySelector('[data-role="hud-mic"]');
+        hudMicDot = rootEl.querySelector('[data-role="hud-mic-dot"]');
+        hudMicLabel = rootEl.querySelector('[data-role="hud-mic-label"]');
         hudMicBars = [
-            overlayRoot.querySelector('[data-role="hud-mic-bar-1"]'),
-            overlayRoot.querySelector('[data-role="hud-mic-bar-2"]'),
-            overlayRoot.querySelector('[data-role="hud-mic-bar-3"]'),
+            rootEl.querySelector('[data-role="hud-mic-bar-1"]'),
+            rootEl.querySelector('[data-role="hud-mic-bar-2"]'),
+            rootEl.querySelector('[data-role="hud-mic-bar-3"]'),
         ];
-        clipboardToastEl = overlayRoot.querySelector('[data-role="clipboard-toast"]');
-        clipboardToastTextEl = overlayRoot.querySelector('[data-role="clipboard-toast-text"]');
+        clipboardToastEl = rootEl.querySelector('[data-role="clipboard-toast"]');
+        clipboardToastTextEl = rootEl.querySelector('[data-role="clipboard-toast-text"]');
         if (restoreToastVisible && clipboardToastEl) {
             clipboardToastEl.classList.remove('quizaccess-triview-hidden');
             clipboardToastEl.classList.add('is-visible');
@@ -3636,7 +3755,7 @@ export const init = (config) => {
                 acknowledgeFocusAlert();
             });
         }
-        overlayRoot.querySelectorAll('[data-role="lock-exit-btn"]').forEach((btn) => {
+        rootEl.querySelectorAll('[data-role="lock-exit-btn"]').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 e.preventDefault();
                 exitAttemptPage();
@@ -3663,11 +3782,11 @@ export const init = (config) => {
         }
         if (hudCamVideo && state.webcamStream) {
             hudCamVideo.srcObject = state.webcamStream;
-            if (typeof hudCamVideo.play === 'function') {
-                hudCamVideo.play().catch(() => {});
-            }
+            safePlayVideo(hudCamVideo);
         }
+    };
 
+    const startMonitoringChannels = () => {
         syncOverlayUI();
         setupSpaNavigation();
         setupFocusGuard();
@@ -3691,6 +3810,38 @@ export const init = (config) => {
             pollSidecam();
             state.sidecamTimer = window.setInterval(pollSidecam, SIDECAM_POLL_MS);
         }
+    };
+
+    setupClipboardGuard();
+
+    // Wrap Templates.render jQuery.Deferred in Promise.resolve before chaining.
+    Promise.resolve(Templates.render('quizaccess_triview/lock_overlay', tplContext)).then((html) => {
+        if (preLockShield && preLockShield.parentNode) {
+            preLockShield.parentNode.removeChild(preLockShield);
+            preLockShield = null;
+        }
+        if (state.destroyed) {
+            return null;
+        }
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = html;
+        overlayRoot = wrapper.firstElementChild;
+        if (!overlayRoot) {
+            return null;
+        }
+        const tempToast = document.getElementById('quizaccess-triview-clipboard-toast');
+        let restoreToastVisible = false;
+        if (tempToast) {
+            restoreToastVisible = tempToast.classList.contains('is-visible') &&
+                !tempToast.classList.contains('quizaccess-triview-hidden');
+            if (tempToast.parentNode) {
+                tempToast.parentNode.removeChild(tempToast);
+            }
+        }
+        document.body.appendChild(overlayRoot);
+        bindOverlayDomAndEvents(overlayRoot, restoreToastVisible);
+        startMonitoringChannels();
+        return overlayRoot;
     }).catch((err) => {
         window.console.error('[quizaccess_triview] failed to render lock_overlay template:', err);
         if (preLockShield && preLockShield.parentNode) {
@@ -3729,7 +3880,7 @@ export const init = (config) => {
             clearSourceTimers('audio');
             unbindAudioGestureResume();
             if (state.audioContext && typeof state.audioContext.close === 'function') {
-                state.audioContext.close().catch(() => {});
+                state.audioContext.close().catch(() => null);
             }
             state.audioContext = null;
         } else {

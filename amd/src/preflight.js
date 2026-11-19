@@ -110,15 +110,92 @@ const computeAnalyserRms = (analyser, floatBuf, byteBuf) => {
     return 0;
 };
 
+const PREFLIGHT_STRING_DEFAULTS = {
+    pending: ['strPending', 'Pending'],
+    ok: ['strOk', 'Verified'],
+    consentOk: ['strConsentOk', 'Consent accepted'],
+    webcamOk: ['strWebcamOk', 'Front webcam active'],
+    webcamDenied: ['strWebcamDenied', 'Front webcam access denied'],
+    audioOk: ['strAudioOk', 'Microphone active and ready'],
+    audioDenied: ['strAudioDenied', 'Microphone access was denied or no microphone was found.'],
+    audioMuted: ['strAudioMuted', 'Your microphone appears to be muted. Unmute it and test again.'],
+    audioUnsupported: ['strAudioUnsupported', 'Your browser does not support microphone monitoring.'],
+    screenDeferred: [
+        'strScreenDeferred',
+        'Screen sharing supported — you will select your entire monitor when the exam opens.',
+    ],
+    screenMobileFallback: [
+        'strScreenMobileFallback',
+        'Authorized mobile contingency — screen capture exempted; webcam, audio, and side camera remain required.',
+    ],
+    screenUnsupported: ['strScreenUnsupported', 'Your browser does not support screen sharing (getDisplayMedia).'],
+    mobileWaiting: ['strMobileWaiting', 'Waiting for mobile side camera...'],
+    mobilePaired: ['strMobilePaired', 'Mobile side camera connected and active'],
+    mobileLost: ['strMobileLost', 'Mobile heartbeat timed out'],
+    sessionExpired: ['strSessionExpired', 'Session expired. Please refresh QR.'],
+    progressCount: ['strProgressCount', '{done} / {total} verified'],
+    progressReady: ['strProgressReady', '{done} / {total} Ready'],
+    allReady: ['strAllReady', 'All required monitoring channels are verified.'],
+    incomplete: ['strIncomplete', 'Complete all required checks to continue.'],
+};
+
+/**
+ * Extracts localized UI strings from the preflight root dataset with safe defaults.
+ *
+ * @param {HTMLElement} root Preflight container element.
+ * @returns {Object} Resolved string map.
+ */
+const buildPreflightStrings = (root) => {
+    const strings = {};
+    Object.keys(PREFLIGHT_STRING_DEFAULTS).forEach((key) => {
+        const [dataKey, fallback] = PREFLIGHT_STRING_DEFAULTS[key];
+        strings[key] = root.dataset[dataKey] || fallback;
+    });
+    return strings;
+};
+
+/**
+ * Resolves the preflight container root element from config or DOM fallbacks.
+ *
+ * @param {Object} config Server-provided configuration object.
+ * @returns {HTMLElement|null} Root container element.
+ */
+const resolvePreflightRoot = (config) => (
+    document.getElementById(config.rootId) ||
+    document.getElementById('quizaccess-triview-preflight') ||
+    document.querySelector('.quizaccess-triview-preflight')
+);
+
+/**
+ * Parses numeric and boolean preflight configuration flags with dataset fallbacks.
+ *
+ * @param {Object} config Server-provided configuration object.
+ * @param {HTMLElement} root Preflight container element.
+ * @returns {Object} Normalized configuration flags.
+ */
+const parsePreflightConfig = (config, root) => {
+    const canUseMobileFallback = Boolean(config.canusemobilefallback) || root.dataset.canusemobilefallback === '1';
+    return {
+        cmid: Number(config.cmid) || Number(root.dataset.cmid) || 0,
+        attemptid: Number(config.attemptid) || Number(root.dataset.attemptid) || 0,
+        sessionId: Number(config.sessionid) || Number(root.dataset.sessionid) || 0,
+        reqWebcam: Boolean(config.reqwebcam),
+        reqScreen: Boolean(config.reqscreen),
+        reqSidecam: Boolean(config.reqsidecam),
+        reqAudio: Boolean(config.reqaudio),
+        canUseMobileFallback,
+        isFallbackMobile: Boolean(config.isfallbackmobile) && canUseMobileFallback,
+        mobilePaired: Boolean(config.mobilepaired),
+    };
+};
+
 /**
  * Initializes the TriView preflight interactive workflow.
  *
  * @param {Object} config Server-provided configuration object.
  */
 export const init = (config) => {
-    const root = document.getElementById(config.rootId) ||
-        document.getElementById('quizaccess-triview-preflight') ||
-        document.querySelector('.quizaccess-triview-preflight');
+    const root = resolvePreflightRoot(config);
     if (!root || root.dataset.triviewInitialized === '1') {
         return;
     }
@@ -127,40 +204,10 @@ export const init = (config) => {
         root.id = 'quizaccess-triview-preflight';
     }
 
-    const cmid = Number(config.cmid) || Number(root.dataset.cmid) || 0;
-    const attemptid = Number(config.attemptid) || Number(root.dataset.attemptid) || 0;
-    const reqWebcam = Boolean(config.reqwebcam);
-    const reqScreen = Boolean(config.reqscreen);
-    const reqSidecam = Boolean(config.reqsidecam);
-    const reqAudio = Boolean(config.reqaudio);
-    const canUseMobileFallback = Boolean(config.canusemobilefallback) || root.dataset.canusemobilefallback === '1';
+    const parsed = parsePreflightConfig(config, root);
+    const {cmid, attemptid, reqWebcam, reqScreen, reqSidecam, reqAudio, canUseMobileFallback} = parsed;
     const isMobileDevice = isMobileOrTabletDevice();
-
-    const strings = {
-        pending: root.dataset.strPending || 'Pending',
-        ok: root.dataset.strOk || 'Verified',
-        consentOk: root.dataset.strConsentOk || 'Consent accepted',
-        webcamOk: root.dataset.strWebcamOk || 'Front webcam active',
-        webcamDenied: root.dataset.strWebcamDenied || 'Front webcam access denied',
-        audioOk: root.dataset.strAudioOk || 'Microphone active and ready',
-        audioDenied: root.dataset.strAudioDenied || 'Microphone access was denied or no microphone was found.',
-        audioMuted: root.dataset.strAudioMuted || 'Your microphone appears to be muted. Unmute it and test again.',
-        audioUnsupported: root.dataset.strAudioUnsupported || 'Your browser does not support microphone monitoring.',
-        screenDeferred: root.dataset.strScreenDeferred ||
-            'Screen sharing supported — you will select your entire monitor when the exam opens.',
-        screenMobileFallback: root.dataset.strScreenMobileFallback ||
-            'Authorized mobile contingency — screen capture exempted; webcam, audio, and side camera remain required.',
-        screenUnsupported: root.dataset.strScreenUnsupported ||
-            'Your browser does not support screen sharing (getDisplayMedia).',
-        mobileWaiting: root.dataset.strMobileWaiting || 'Waiting for mobile side camera...',
-        mobilePaired: root.dataset.strMobilePaired || 'Mobile side camera connected and active',
-        mobileLost: root.dataset.strMobileLost || 'Mobile heartbeat timed out',
-        sessionExpired: root.dataset.strSessionExpired || 'Session expired. Please refresh QR.',
-        progressCount: root.dataset.strProgressCount || '{done} / {total} verified',
-        progressReady: root.dataset.strProgressReady || '{done} / {total} Ready',
-        allReady: root.dataset.strAllReady || 'All required monitoring channels are verified.',
-        incomplete: root.dataset.strIncomplete || 'Complete all required checks to continue.',
-    };
+    const strings = buildPreflightStrings(root);
 
     const q = (role) => root.querySelector(`[data-role="${role}"]`);
 
@@ -179,13 +226,13 @@ export const init = (config) => {
     const readyBanner = q('ready-banner');
     const readyBannerText = q('ready-banner-text');
 
-    let sessionId = Number(config.sessionid) || Number(root.dataset.sessionid) || 0;
+    let sessionId = parsed.sessionId;
     let consentOk = Boolean(consentCheckbox && consentCheckbox.checked);
     let webcamOk = !reqWebcam;
     let screenOk = !reqScreen;
-    let mobileOk = !reqSidecam || Boolean(config.mobilepaired);
+    let mobileOk = !reqSidecam || parsed.mobilePaired;
     let audioOk = !reqAudio;
-    let isFallbackMobile = Boolean(config.isfallbackmobile) && canUseMobileFallback;
+    let isFallbackMobile = parsed.isFallbackMobile;
     let syncCount = 0;
     let createQueue = Promise.resolve();
     let modalOpened = false;
@@ -332,7 +379,7 @@ export const init = (config) => {
         if (video) {
             video.srcObject = stream;
             if (typeof video.play === 'function') {
-                video.play().catch(() => {});
+                video.play().catch(() => null);
             }
         }
         if (wrap) {
@@ -418,7 +465,7 @@ export const init = (config) => {
         }
         audioAnalyser = null;
         if (audioContext && typeof audioContext.close === 'function') {
-            audioContext.close().catch(() => {});
+            audioContext.close().catch(() => null);
         }
         audioContext = null;
         if (audioMeterBar) {
@@ -444,7 +491,7 @@ export const init = (config) => {
         try {
             audioContext = new AudioCtx();
             if (audioContext.state === 'suspended' && typeof audioContext.resume === 'function') {
-                audioContext.resume().catch(() => {});
+                audioContext.resume().catch(() => null);
             }
             audioSource = audioContext.createMediaStreamSource(stream);
             audioAnalyser = audioContext.createAnalyser();
@@ -599,7 +646,7 @@ export const init = (config) => {
             });
         };
 
-        createQueue = createQueue.catch(() => {}).then(runRequest).catch((err) => {
+        createQueue = createQueue.catch(() => null).then(runRequest).catch((err) => {
             window.console.error('[quizaccess_triview] quizaccess_triview_create_session failed:', err);
             const msg = (err && err.message) ? err.message : strings.sessionExpired;
             setStepState('consent', 'error', strings.pending, msg);
@@ -640,7 +687,7 @@ export const init = (config) => {
                 mobileOk = false;
                 setStepState('mobile', 'error', strings.pending, strings.sessionExpired);
                 updateReadiness();
-                return;
+                return res;
             }
             const paired = Boolean(res.mobilepaired);
             const fresh = Boolean(res.heartbeatfresh);
@@ -654,6 +701,7 @@ export const init = (config) => {
                 setStepState('mobile', 'pending', strings.pending, strings.mobileWaiting);
             }
             updateReadiness();
+            return res;
         }).catch((err) => {
             window.console.error('[quizaccess_triview] quizaccess_triview_get_session_status failed:', err);
         }).finally(() => {
@@ -676,12 +724,13 @@ export const init = (config) => {
             } else {
                 setStepState('consent', 'pending', strings.pending, '');
             }
-            createOrSyncSession(consentOk, false).then(() => {
+            createOrSyncSession(consentOk, false).then((res) => {
                 if (reqSidecam && !mobileOk && isPreflightOpen()) {
                     startPolling();
                     pollMobileStatus();
                 }
-            });
+                return res;
+            }).catch(() => null);
         });
     }
 
@@ -905,7 +954,7 @@ export const init = (config) => {
             refreshQrBtn.disabled = true;
             mobileOk = false;
             setStepState('mobile', 'pending', strings.pending, strings.mobileWaiting);
-            createOrSyncSession(consentOk, true).finally(() => {
+            createOrSyncSession(consentOk, true).catch(() => null).finally(() => {
                 refreshQrBtn.disabled = false;
             });
         });
@@ -969,41 +1018,45 @@ export const init = (config) => {
             stopPolling();
         }
     };
-    document.addEventListener('click', onDocumentClick);
+    const bootstrapPreflight = () => {
+        document.addEventListener('click', onDocumentClick);
 
-    // Trigger session creation and polling only once the preflight form is actually opened/visible.
-    if (typeof window.IntersectionObserver === 'function') {
-        const observer = new window.IntersectionObserver((entries) => {
-            entries.forEach((entry) => {
-                if (entry.isIntersecting) {
-                    checkOpenAndSync();
-                } else if (!isPreflightOpen()) {
-                    stopPolling();
-                }
+        // Trigger session creation and polling only once the preflight form is actually opened/visible.
+        if (typeof window.IntersectionObserver === 'function') {
+            const observer = new window.IntersectionObserver((entries) => {
+                entries.forEach((entry) => {
+                    if (entry.isIntersecting) {
+                        checkOpenAndSync();
+                    } else if (!isPreflightOpen()) {
+                        stopPolling();
+                    }
+                });
             });
+            observer.observe(root);
+        }
+
+        window.addEventListener('pagehide', () => {
+            document.removeEventListener('click', onDocumentClick);
+            stopPolling();
+            stopAudioMeter();
+            stopStream(audioStream);
+            stopStream(webcamStream);
         });
-        observer.observe(root);
-    }
 
-    window.addEventListener('pagehide', () => {
-        document.removeEventListener('click', onDocumentClick);
-        stopPolling();
-        stopAudioMeter();
-        stopStream(audioStream);
-        stopStream(webcamStream);
-    });
+        const audioPrivacySpan = root.querySelector('.quizaccess-triview-audio-privacy span');
+        if (audioPrivacySpan) {
+            formatLeadText(audioPrivacySpan, audioPrivacySpan.textContent, /^([^:]+:)([\s\S]*)$/);
+        }
+        if (consentOk) {
+            setStepState('consent', 'ok', strings.ok, strings.consentOk);
+        }
+        applyDialogueLayoutClasses();
+        checkScreenCapability();
+        updateReadiness();
+        if (reqSidecam || isFallbackMobile) {
+            checkOpenAndSync();
+        }
+    };
 
-    const audioPrivacySpan = root.querySelector('.quizaccess-triview-audio-privacy span');
-    if (audioPrivacySpan) {
-        formatLeadText(audioPrivacySpan, audioPrivacySpan.textContent, /^([^:]+:)([\s\S]*)$/);
-    }
-    if (consentOk) {
-        setStepState('consent', 'ok', strings.ok, strings.consentOk);
-    }
-    applyDialogueLayoutClasses();
-    checkScreenCapability();
-    updateReadiness();
-    if (reqSidecam || isFallbackMobile) {
-        checkOpenAndSync();
-    }
+    bootstrapPreflight();
 };

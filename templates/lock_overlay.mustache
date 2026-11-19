@@ -49,6 +49,7 @@
     * actionaudio - Button label to reactivate microphone
     * actionexit - Button label to exit back to quiz page
     * actionfocusack - Button label to acknowledge focus loss alert
+    * actiontranslatereload - Button label to reload page cleanly in original language
     * closeexit - Accessible label and tooltip for corner close/exit button
     * sidecamtitle - Title for mobile sidecam reconnection section
     * sidecamhint - Instruction text to scan reconnection QR code
@@ -84,6 +85,7 @@
         "actionaudio": "Reactivate microphone",
         "actionexit": "Exit quiz",
         "actionfocusack": "Resume exam",
+        "actiontranslatereload": "Reload in original language",
         "closeexit": "Exit back to quiz",
         "sidecamtitle": "Reconnect mobile side camera",
         "sidecamhint": "Scan this QR code with your phone to reconnect.",
@@ -92,7 +94,7 @@
         "clipboardtoast": "Clipboard actions are disabled during this exam."
     }
 }}
-<div id="quizaccess-triview-guard-root" class="quizaccess-triview-guard-root">
+<div id="quizaccess-triview-guard-root" class="quizaccess-triview-guard-root notranslate" translate="no">
     <!-- Discreet floating toast shown when clipboard, right-click, or print actions are blocked -->
     <div id="quizaccess-triview-clipboard-toast"
          class="quizaccess-triview-toast quizaccess-triview-hidden"
@@ -225,6 +227,20 @@
                     </svg>
                 </span>
                 <span class="quizaccess-triview-lock-focus-count" data-role="lock-focus-count"></span>
+            </div>
+
+            <div class="quizaccess-triview-lock-translate-box quizaccess-triview-hidden" data-role="lock-translate-box">
+                <span class="quizaccess-triview-lock-translate-icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M5 8l6 6"/>
+                        <path d="M4 14l6-6 2-3"/>
+                        <path d="M2 5h12"/>
+                        <path d="M7 2h1"/>
+                        <path d="M22 22l-5-10-5 10"/>
+                        <path d="M14 18h6"/>
+                    </svg>
+                </span>
+                <span class="quizaccess-triview-lock-translate-detail" data-role="lock-translate-detail"></span>
             </div>
 
             <div class="quizaccess-triview-lock-status-box">
@@ -368,6 +384,11 @@
                         class="btn btn-primary quizaccess-triview-lock-focus-btn quizaccess-triview-hidden"
                         data-role="lock-focus-ack-btn">
                     {{actionfocusack}}
+                </button>
+                <button type="button"
+                        class="btn btn-primary quizaccess-triview-lock-translate-btn quizaccess-triview-hidden"
+                        data-role="lock-translate-reload-btn">
+                    {{actiontranslatereload}}
                 </button>
                 <button type="button"
                         class="btn btn-secondary quizaccess-triview-lock-exit-btn"

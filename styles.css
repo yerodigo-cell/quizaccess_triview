@@ -2,7 +2,7 @@
  * TriView Proctor plugin styles (Moodle 4.3 - 5.x compatible).
  *
  * @package    quizaccess_triview
- * @copyright  2026 Roger Díaz
+ * @copyright  2026 EduPlugins Studio
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
@@ -1595,6 +1595,38 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     padding: 0.58rem 1.15rem;
 }
 
+.quizaccess-triview-lock-translate-box {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0 0 1rem;
+    padding: 0.72rem 0.95rem;
+    border-radius: 12px;
+    background-color: #fdf4ff;
+    border: 1px solid #e9d5ff;
+    color: #7e22ce;
+    font-size: 0.88rem;
+    font-weight: 600;
+}
+
+.quizaccess-triview-lock-translate-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #9333ea;
+    flex-shrink: 0;
+}
+
+.quizaccess-triview-lock-translate-detail {
+    line-height: 1.35;
+}
+
+.quizaccess-triview-lock-translate-btn {
+    border-radius: 10px;
+    font-weight: 600;
+    padding: 0.58rem 1.15rem;
+}
+
 .quizaccess-triview-lock-exit-btn {
     border-radius: 10px;
     font-weight: 600;
@@ -2250,6 +2282,11 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     color: #9a3412;
 }
 
+.quizaccess-triview-angle--translate {
+    background-color: #fae8ff;
+    color: #86198f;
+}
+
 .quizaccess-triview-angle-icon {
     flex-shrink: 0;
 }
@@ -2294,22 +2331,92 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
 }
 
 .quizaccess-triview-thumb-btn {
+    position: relative;
     border: 0;
     padding: 0;
-    background: #0f172a;
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
     border-radius: 0.4rem;
     overflow: hidden;
     cursor: zoom-in;
     aspect-ratio: 4 / 3;
     display: block;
     width: 100%;
+    contain: layout style paint;
+}
+
+.quizaccess-triview-thumb-skeleton {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+    color: #475569;
+    pointer-events: none;
+    overflow: hidden;
+}
+
+.quizaccess-triview-thumb-skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        105deg,
+        rgba(148, 163, 184, 0) 20%,
+        rgba(148, 163, 184, 0.14) 50%,
+        rgba(148, 163, 184, 0) 80%
+    );
+    transform: translateX(-100%);
+}
+
+.quizaccess-triview-thumb-btn.is-loaded .quizaccess-triview-thumb-skeleton {
+    display: none;
+}
+
+.quizaccess-triview-thumb-btn.is-failed .quizaccess-triview-thumb-skeleton {
+    color: #64748b;
+}
+
+.quizaccess-triview-thumb-btn.is-failed .quizaccess-triview-thumb-skeleton::after {
+    display: none;
+}
+
+@keyframes quizaccess-triview-thumb-shimmer {
+    0% {
+        transform: translateX(-100%);
+    }
+    100% {
+        transform: translateX(100%);
+    }
 }
 
 .quizaccess-triview-thumb-img {
+    position: relative;
+    z-index: 1;
     width: 100%;
     height: 100%;
     object-fit: cover;
     display: block;
+    opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .quizaccess-triview-thumb-img {
+        transition: opacity 0.22s ease;
+    }
+
+    .quizaccess-triview-thumb-btn.is-loading .quizaccess-triview-thumb-skeleton::after {
+        animation: quizaccess-triview-thumb-shimmer 1.4s ease-in-out infinite;
+    }
+}
+
+.quizaccess-triview-thumb-btn.is-loading .quizaccess-triview-thumb-img,
+.quizaccess-triview-thumb-btn.is-failed .quizaccess-triview-thumb-img {
+    opacity: 0;
+}
+
+.quizaccess-triview-thumb-btn.is-loaded .quizaccess-triview-thumb-img {
+    opacity: 1;
 }
 
 .quizaccess-triview-telemetry-box {
@@ -2323,7 +2430,8 @@ body.quizaccess-triview-noclipboard [contenteditable="true"] {
     color: #991b1b;
 }
 
-.quizaccess-triview-telemetry-box.is-clipboard-telemetry {
+.quizaccess-triview-telemetry-box.is-clipboard-telemetry,
+.quizaccess-triview-telemetry-box.is-translate-telemetry {
     display: flex;
     flex-direction: column;
     align-items: center;

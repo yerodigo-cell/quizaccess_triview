@@ -58,6 +58,7 @@ class backup_quizaccess_triview_subplugin extends backup_mod_quiz_access_subplug
             'mobileusers',
             'reqfocus',
             'reqclipboard',
+            'reqnotranslate',
             'retentiondays',
             'timemodified',
         ]);

@@ -59,6 +59,46 @@ const CLIPBOARD_TOAST_MS = 3000;
 const CLIPBOARD_COOLDOWN_MS = 20000;
 const CLIPBOARD_MINOR_THRESHOLD = 3;
 const CLIPBOARD_DEDUPE_MS = 180;
+const TRANSLATE_DEBOUNCE_MS = 400;
+const TRANSLATE_COOLDOWN_MS = 30000;
+const TRANSLATE_RECHECK_MS = 2000;
+const TRANSLATE_EXTENSION_NODE_SELECTOR = [
+    '#goog-gt-tt',
+    '.goog-te-banner-frame',
+    'deepl-inline-translate',
+    '.immersive-translate-target-wrapper',
+].join(', ');
+const TRANSLATE_SUBTREE_ATTR_SELECTOR = [
+    '#region-main [_msttexthash]',
+    '#region-main [_mstmutation]',
+    '#region-main [data-immersive-translate-walked]',
+    '#responseform [_msttexthash]',
+    '#responseform [_mstmutation]',
+    '#responseform [data-immersive-translate-walked]',
+    '.que [_msttexthash]',
+    '.que [_mstmutation]',
+    '.que [data-immersive-translate-walked]',
+].join(', ');
+const TRANSLATE_EDITOR_EXCLUSION_SELECTOR = [
+    '#quizaccess-triview-guard-root',
+    '.tox-tinymce',
+    '.tox-edit-area',
+    '.tox-dialog',
+    '.editor_atto',
+    '.editor_atto_content',
+    '[contenteditable="true"]',
+    '[contenteditable=""]',
+    'textarea',
+    'input',
+].join(', ');
+const WRITING_FIELD_SELECTOR = [
+    'textarea',
+    'input[type="text"]',
+    'input:not([type])',
+    '[contenteditable="true"]',
+    '[contenteditable=""]',
+    '.editor_atto_content',
+].join(', ');
 const MOODLE_DND_SELECTOR = [
     '.que.ddwtos',
     '.que.ddimageortext',
@@ -499,93 +539,973 @@ const blobToAudioDataUri = (blob, fallbackMime) => {
     });
 };
 
+const SPA_EXECUTABLE_SCRIPT_TYPES = new Set([
+    '',
+    'text/javascript',
+    'application/javascript',
+    'text/ecmascript',
+    'application/ecmascript',
+]);
+const SPA_REGEX_PREFIX_CHARS = new Set([
+    '', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '~', '^', '+', '-', '*', '%', '<', '>',
+]);
+const SPA_REGEX_PREFIX_WORDS = new Set([
+    'return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'else', 'do', 'yield', 'await',
+]);
+const SPA_ALLOWED_AMD_PREFIXES = [
+    'editor_tiny/',
+    'tiny_',
+    'editor_',
+    'atto_',
+    'qtype_',
+    'qbehaviour_',
+    'core_question/',
+    'media_',
+    'filter_',
+    'core_h5p/',
+    'core_files/',
+    'repository_',
+    'core_form/',
+];
+const SPA_ALLOWED_AMD_EXACT = new Set([
+    'core/checkbox-toggleall',
+    'core/inplace_editable',
+    'core/chart_output',
+]);
+const SPA_FORBIDDEN_AMD_EXACT = new Set([
+    'quizaccess_triview',
+    'core/first',
+    'core/prefetch',
+    'core/log',
+    'core/page_global',
+    'core/utility',
+    'core/storage_validation',
+    'core/network',
+    'core/notification',
+    'core/drawer',
+    'core/drawer_events',
+    'core/moremenu',
+    'core/usermenu',
+    'core/menu_navigation',
+    'core/comboboxsearch',
+    'core/sticky-footer',
+    'core/toast',
+    'core/togglesensitive',
+    'core/pending',
+    'core_form/changechecker',
+    'core_form/submit',
+    'mod_quiz/submission_confirmation',
+]);
+const SPA_FORBIDDEN_AMD_PREFIXES = [
+    'quizaccess_triview/',
+    'quizaccess_',
+    'core/session/',
+    'core/popover_region',
+    'theme_',
+    'block_',
+    'core_user/',
+    'core_message/',
+    'core_search/',
+    'core_course/',
+    'core_courseformat/',
+    'core_navigation/',
+    'core_calendar/',
+    'core_grades/',
+    'core_analytics/',
+    'core_admin/',
+    'core_availability/',
+    'core_block/',
+    'message_popup/',
+    'tool_',
+    'report_',
+];
+const SPA_ALLOWED_YUI_PREFIXES = [
+    'moodle-editor_',
+    'moodle-atto_',
+    'form_filemanager',
+    'core_filepicker',
+    'core_dndupload',
+    'moodle-qtype_',
+    'qtype_',
+    'moodle-filter_',
+    'moodle-media_',
+];
+const SPA_EXTERNAL_WIDGET_PATH_MARKERS = [
+    '/question/type/',
+    '/question/behaviour/',
+    '/lib/editor/',
+    '/filter/',
+    '/media/player/',
+];
+
 /**
- * Extracts and executes safe question/editor AMD calls emitted by Moodle's js_call_amd().
+ * Strips Moodle CDATA comment wrappers from an inline script body.
  *
- * Uses balanced parenthesis scanning over JSON parameters without eval().
+ * @param {string} rawCode Raw script text content.
+ * @return {string} Cleaned script text.
+ */
+const stripScriptCdata = (rawCode) => {
+    return String(rawCode || '')
+        .replace(/^\s*\/\/<!\[CDATA\[\s*/i, '')
+        .replace(/\s*\/\/\]\]>\s*$/i, '')
+        .trim();
+};
+
+/**
+ * Checks whether a <script> element has an executable JavaScript MIME type.
+ *
+ * @param {HTMLScriptElement|null} scriptEl Script element to test.
+ * @return {boolean}
+ */
+const isExecutableScriptElement = (scriptEl) => {
+    if (!scriptEl) {
+        return false;
+    }
+    const scriptType = String(scriptEl.getAttribute('type') || '').trim().toLowerCase().split(';')[0].trim();
+    return SPA_EXECUTABLE_SCRIPT_TYPES.has(scriptType);
+};
+
+/**
+ * Reads an active CSP script nonce from the current document if present.
+ *
+ * @return {string} Nonce string or empty string.
+ */
+const getDocumentScriptNonce = () => {
+    const existing = document.querySelector('script[nonce]');
+    if (!existing) {
+        return '';
+    }
+    return existing.nonce || existing.getAttribute('nonce') || '';
+};
+
+/**
+ * Executes a sanitized inline JavaScript snippet via an ephemeral DOM <script> element.
+ *
+ * @param {string} code JavaScript source to execute.
+ */
+const executeInlineScriptSafely = (code) => {
+    if (!code) {
+        return;
+    }
+    const host = document.body || document.head || document.documentElement;
+    if (!host) {
+        return;
+    }
+    const scriptEl = document.createElement('script');
+    const nonce = getDocumentScriptNonce();
+    if (nonce) {
+        scriptEl.nonce = nonce;
+    }
+    scriptEl.textContent = code;
+    try {
+        host.appendChild(scriptEl);
+    } finally {
+        if (scriptEl.parentNode) {
+            scriptEl.parentNode.removeChild(scriptEl);
+        }
+    }
+};
+
+/**
+ * Checks whether a character is part of a JavaScript identifier.
+ *
+ * @param {string} ch Single character.
+ * @return {boolean}
+ */
+const isJsIdentChar = (ch) => /[a-zA-Z0-9_$]/.test(ch || '');
+
+/**
+ * Skips a quoted string literal starting at startIndex.
+ *
+ * @param {string} code Source string.
+ * @param {number} startIndex Index of opening quote (' or ").
+ * @return {number} Index immediately after closing quote.
+ */
+const skipQuotedString = (code, startIndex) => {
+    const quote = code[startIndex];
+    let i = startIndex + 1;
+    while (i < code.length) {
+        const ch = code[i];
+        if (ch === '\\') {
+            i += 2;
+            continue;
+        }
+        if (ch === quote) {
+            return i + 1;
+        }
+        i++;
+    }
+    return code.length;
+};
+
+/**
+ * Skips a JS regex literal starting at startIndex.
+ *
+ * @param {string} code Source string.
+ * @param {number} startIndex Index of opening '/'.
+ * @return {number} Index immediately after regex flags, or startIndex + 1 if unterminated.
+ */
+const skipRegexLiteral = (code, startIndex) => {
+    let i = startIndex + 1;
+    let inCharClass = false;
+    while (i < code.length) {
+        const ch = code[i];
+        if (ch === '\n' || ch === '\r') {
+            return startIndex + 1;
+        }
+        if (ch === '\\') {
+            i += 2;
+            continue;
+        }
+        if (ch === '[') {
+            inCharClass = true;
+        } else if (ch === ']') {
+            inCharClass = false;
+        } else if (ch === '/' && !inCharClass) {
+            i++;
+            while (i < code.length && /[a-z]/i.test(code[i])) {
+                i++;
+            }
+            return i;
+        }
+        i++;
+    }
+    return startIndex + 1;
+};
+
+/**
+ * Advances past whitespace and JS line/block comments.
+ *
+ * @param {string} code Source string.
+ * @param {number} startIndex Starting offset.
+ * @return {number} First non-whitespace/non-comment offset.
+ */
+const skipWhitespaceAndComments = (code, startIndex) => {
+    let i = startIndex;
+    while (i < code.length) {
+        const ch = code[i];
+        if (/\s/.test(ch)) {
+            i++;
+            continue;
+        }
+        if (ch === '/' && code[i + 1] === '/') {
+            const nl = code.indexOf('\n', i + 2);
+            i = nl === -1 ? code.length : nl + 1;
+            continue;
+        }
+        if (ch === '/' && code[i + 1] === '*') {
+            const end = code.indexOf('*/', i + 2);
+            i = end === -1 ? code.length : end + 2;
+            continue;
+        }
+        break;
+    }
+    return i;
+};
+
+/**
+ * Skips a JS template literal starting at startIndex, including nested ${...} expressions.
+ *
+ * @param {string} code Source string.
+ * @param {number} startIndex Index of opening backtick.
+ * @return {number} Index immediately after closing backtick.
+ */
+const skipTemplateLiteral = (code, startIndex) => {
+    let i = startIndex + 1;
+    while (i < code.length) {
+        const ch = code[i];
+        if (ch === '\\') {
+            i += 2;
+            continue;
+        }
+        if (ch === '`') {
+            return i + 1;
+        }
+        if (ch === '$' && code[i + 1] === '{') {
+            const closeBrace = findMatchingDelimiter(code, i + 1, '{', '}');
+            i = closeBrace === -1 ? code.length : closeBrace + 1;
+            continue;
+        }
+        i++;
+    }
+    return code.length;
+};
+
+/**
+ * Finds the matching closing delimiter for openChar at openIndex while respecting strings, comments, and regexes.
+ *
+ * @param {string} code Source string.
+ * @param {number} openIndex Index of opening delimiter.
+ * @param {string} openChar Opening delimiter character.
+ * @param {string} closeChar Closing delimiter character.
+ * @return {number} Index of matching closeChar, or -1 if unbalanced.
+ */
+function findMatchingDelimiter(code, openIndex, openChar, closeChar) {
+    if (openIndex < 0 || code[openIndex] !== openChar) {
+        return -1;
+    }
+    let depth = 1;
+    let i = openIndex + 1;
+    let prevSigChar = openChar;
+    let prevWord = '';
+
+    while (i < code.length && depth > 0) {
+        const ch = code[i];
+        if (/\s/.test(ch)) {
+            i++;
+            continue;
+        }
+        if (ch === '\'' || ch === '"') {
+            i = skipQuotedString(code, i);
+            prevSigChar = ch;
+            prevWord = '';
+            continue;
+        }
+        if (ch === '`') {
+            i = skipTemplateLiteral(code, i);
+            prevSigChar = '`';
+            prevWord = '';
+            continue;
+        }
+        if (ch === '/' && code[i + 1] === '/') {
+            const nl = code.indexOf('\n', i + 2);
+            i = nl === -1 ? code.length : nl + 1;
+            continue;
+        }
+        if (ch === '/' && code[i + 1] === '*') {
+            const end = code.indexOf('*/', i + 2);
+            i = end === -1 ? code.length : end + 2;
+            continue;
+        }
+        if (ch === '/' && (SPA_REGEX_PREFIX_CHARS.has(prevSigChar) || SPA_REGEX_PREFIX_WORDS.has(prevWord))) {
+            i = skipRegexLiteral(code, i);
+            prevSigChar = '/';
+            prevWord = '';
+            continue;
+        }
+        if (isJsIdentChar(ch)) {
+            let j = i + 1;
+            while (j < code.length && isJsIdentChar(code[j])) {
+                j++;
+            }
+            prevWord = code.slice(i, j);
+            prevSigChar = code[j - 1];
+            i = j;
+            continue;
+        }
+        if (ch === openChar) {
+            depth++;
+        } else if (ch === closeChar) {
+            depth--;
+            if (depth === 0) {
+                return i;
+            }
+        }
+        prevSigChar = ch;
+        prevWord = '';
+        i++;
+    }
+    return -1;
+}
+
+/**
+ * Unescapes a single- or double-quoted JS string literal body.
+ *
+ * @param {string} raw Raw characters between quotes.
+ * @return {string} Decoded string value.
+ */
+const decodeJsStringBody = (raw) => {
+    return raw.replace(/\\(['"\\/bfnrt])/g, (full, esc) => {
+        if (esc === 'b') {
+            return '\b';
+        }
+        if (esc === 'f') {
+            return '\f';
+        }
+        if (esc === 'n') {
+            return '\n';
+        }
+        if (esc === 'r') {
+            return '\r';
+        }
+        if (esc === 't') {
+            return '\t';
+        }
+        return esc;
+    });
+};
+
+/**
+ * Extracts quoted string literals from a slice of JS source (e.g. an AMD dependency array).
+ *
+ * @param {string} code Source string.
+ * @param {number} startIndex Inclusive start index.
+ * @param {number} endIndex Exclusive end index.
+ * @param {boolean} stopAtNonString Whether to stop when encountering a non-string argument (e.g. function in Y.use).
+ * @return {string[]} Extracted string literals.
+ */
+const extractStringLiteralsFromRange = (code, startIndex, endIndex, stopAtNonString = false) => {
+    const result = [];
+    let i = startIndex;
+    while (i < endIndex) {
+        i = skipWhitespaceAndComments(code, i);
+        if (i >= endIndex) {
+            break;
+        }
+        const ch = code[i];
+        if (ch === ',') {
+            i++;
+            continue;
+        }
+        if (ch === '\'' || ch === '"') {
+            const afterQuote = skipQuotedString(code, i);
+            if (afterQuote <= endIndex && afterQuote >= i + 2) {
+                result.push(decodeJsStringBody(code.slice(i + 1, afterQuote - 1)));
+            }
+            i = afterQuote;
+            continue;
+        }
+        if (stopAtNonString) {
+            break;
+        }
+        i++;
+    }
+    return result;
+};
+
+const SPA_JS_PENDING_TAIL_RE = new RegExp(
+    '(?:^|[\\s;{}])(M\\.util\\.js_pending\\(\\s*' +
+    '(?:\'[^\'\\\\]*(?:\\\\.[^\'\\\\]*)*\'|"[^"\\\\]*(?:\\\\.[^"\\\\]*)*")' +
+    '\\s*\\))\\s*;?\\s*$'
+);
+
+/**
+ * Finds an immediately preceding M.util.js_pending('...') call before a require() statement.
+ *
+ * @param {string} code Source string.
+ * @param {number} stmtStartIndex Offset of the require() keyword.
+ * @return {string} Matching M.util.js_pending(...) statement or empty string.
+ */
+const extractPrecedingJsPending = (code, stmtStartIndex) => {
+    const prefix = code.slice(0, stmtStartIndex);
+    const match = prefix.match(SPA_JS_PENDING_TAIL_RE);
+    return match ? `${match[1]};` : '';
+};
+
+/**
+ * Checks whether an extracted AMD require() call is safe and relevant for question/editor initialization.
+ *
+ * Strictly blocks quizaccess_triview/attempt_guard, global shell modules, and M.cfg overrides.
+ *
+ * @param {string[]} deps AMD dependency names.
+ * @param {string} callSnippet Full require(...) source text.
+ * @return {boolean}
+ */
+const shouldRunSpaAmdCall = (deps, callSnippet) => {
+    if (!deps.length) {
+        return false;
+    }
+    if (/quizaccess_triview/i.test(callSnippet)) {
+        return false;
+    }
+    if (/(?:^|[^\w$.])(?:var|let|const)\s+M\s*=|\bM\.cfg\s*=|\bYUI_config\s*=/.test(callSnippet)) {
+        return false;
+    }
+    for (let i = 0; i < deps.length; i++) {
+        const dep = deps[i];
+        if (SPA_FORBIDDEN_AMD_EXACT.has(dep) || SPA_FORBIDDEN_AMD_PREFIXES.some((prefix) => dep.indexOf(prefix) === 0)) {
+            return false;
+        }
+    }
+    return deps.some((dep) => (
+        SPA_ALLOWED_AMD_EXACT.has(dep) ||
+        SPA_ALLOWED_AMD_PREFIXES.some((prefix) => dep.indexOf(prefix) === 0)
+    ));
+};
+
+/**
+ * Scans JS source for safe question/editor AMD require() blocks, unwrapping core/first automatically.
+ *
+ * @param {string} code Inline script source text.
+ * @param {Array<{deps: string[], code: string}>} out Accumulator array.
+ */
+const extractSafeAmdSnippets = (code, out) => {
+    let i = 0;
+    let prevSigChar = '';
+    let prevWord = '';
+
+    while (i < code.length) {
+        const ch = code[i];
+        if (/\s/.test(ch)) {
+            i++;
+            continue;
+        }
+        if (ch === '\'' || ch === '"') {
+            i = skipQuotedString(code, i);
+            prevSigChar = ch;
+            prevWord = '';
+            continue;
+        }
+        if (ch === '`') {
+            i = skipTemplateLiteral(code, i);
+            prevSigChar = '`';
+            prevWord = '';
+            continue;
+        }
+        if (ch === '/' && code[i + 1] === '/') {
+            const nl = code.indexOf('\n', i + 2);
+            i = nl === -1 ? code.length : nl + 1;
+            continue;
+        }
+        if (ch === '/' && code[i + 1] === '*') {
+            const end = code.indexOf('*/', i + 2);
+            i = end === -1 ? code.length : end + 2;
+            continue;
+        }
+        if (ch === '/' && (SPA_REGEX_PREFIX_CHARS.has(prevSigChar) || SPA_REGEX_PREFIX_WORDS.has(prevWord))) {
+            i = skipRegexLiteral(code, i);
+            prevSigChar = '/';
+            prevWord = '';
+            continue;
+        }
+        if (isJsIdentChar(ch)) {
+            let j = i + 1;
+            while (j < code.length && isJsIdentChar(code[j])) {
+                j++;
+            }
+            const word = code.slice(i, j);
+            const isWindowRequire = (
+                word === 'require' &&
+                prevSigChar === '.' &&
+                /(?:^|[^\w$.])window\s*\.\s*$/.test(code.slice(Math.max(0, i - 16), i))
+            );
+            if (word === 'require' && (prevSigChar !== '.' || isWindowRequire)) {
+                const openParenIdx = skipWhitespaceAndComments(code, j);
+                if (openParenIdx < code.length && code[openParenIdx] === '(') {
+                    const closeParenIdx = findMatchingDelimiter(code, openParenIdx, '(', ')');
+                    if (closeParenIdx !== -1) {
+                        const argStart = skipWhitespaceAndComments(code, openParenIdx + 1);
+                        if (argStart < closeParenIdx && code[argStart] === '[') {
+                            const closeBracketIdx = findMatchingDelimiter(code, argStart, '[', ']');
+                            if (closeBracketIdx !== -1 && closeBracketIdx < closeParenIdx) {
+                                const deps = extractStringLiteralsFromRange(code, argStart + 1, closeBracketIdx, false);
+                                if (deps.length === 1 && deps[0] === 'core/first') {
+                                    const bodyOpenIdx = code.indexOf('{', closeBracketIdx + 1);
+                                    if (bodyOpenIdx !== -1 && bodyOpenIdx < closeParenIdx) {
+                                        const bodyCloseIdx = findMatchingDelimiter(code, bodyOpenIdx, '{', '}');
+                                        if (bodyCloseIdx !== -1 && bodyCloseIdx < closeParenIdx) {
+                                            extractSafeAmdSnippets(code.slice(bodyOpenIdx + 1, bodyCloseIdx), out);
+                                        }
+                                    }
+                                    i = closeParenIdx + 1;
+                                    prevSigChar = ')';
+                                    prevWord = '';
+                                    continue;
+                                }
+                                const callStartIdx = isWindowRequire
+                                    ? code.lastIndexOf('window', i)
+                                    : i;
+                                const callSnippet = code.slice(callStartIdx, closeParenIdx + 1);
+                                if (shouldRunSpaAmdCall(deps, callSnippet)) {
+                                    const pendingStmt = extractPrecedingJsPending(code, callStartIdx);
+                                    out.push({
+                                        deps,
+                                        code: pendingStmt ? `${pendingStmt}\n${callSnippet};` : `${callSnippet};`,
+                                    });
+                                }
+                                i = closeParenIdx + 1;
+                                prevSigChar = ')';
+                                prevWord = '';
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            prevWord = word;
+            prevSigChar = code[j - 1];
+            i = j;
+            continue;
+        }
+        prevSigChar = ch;
+        prevWord = '';
+        i++;
+    }
+};
+
+/**
+ * Scans Moodle footer JS for safe Y.use() calls belonging to editors, filemanagers, or legacy qtypes.
+ *
+ * @param {string} code Inline script source text.
+ * @param {string[]} out Accumulator array of safe Y.use(...) statements.
+ */
+const extractSafeYuiSnippets = (code, out) => {
+    if (code.indexOf('Y.use') === -1) {
+        return;
+    }
+    let i = 0;
+    let prevSigChar = '';
+    let prevWord = '';
+
+    while (i < code.length) {
+        const ch = code[i];
+        if (/\s/.test(ch)) {
+            i++;
+            continue;
+        }
+        if (ch === '\'' || ch === '"') {
+            i = skipQuotedString(code, i);
+            prevSigChar = ch;
+            prevWord = '';
+            continue;
+        }
+        if (ch === '`') {
+            i = skipTemplateLiteral(code, i);
+            prevSigChar = '`';
+            prevWord = '';
+            continue;
+        }
+        if (ch === '/' && code[i + 1] === '/') {
+            const nl = code.indexOf('\n', i + 2);
+            i = nl === -1 ? code.length : nl + 1;
+            continue;
+        }
+        if (ch === '/' && code[i + 1] === '*') {
+            const end = code.indexOf('*/', i + 2);
+            i = end === -1 ? code.length : end + 2;
+            continue;
+        }
+        if (ch === '/' && (SPA_REGEX_PREFIX_CHARS.has(prevSigChar) || SPA_REGEX_PREFIX_WORDS.has(prevWord))) {
+            i = skipRegexLiteral(code, i);
+            prevSigChar = '/';
+            prevWord = '';
+            continue;
+        }
+        if (isJsIdentChar(ch)) {
+            let j = i + 1;
+            while (j < code.length && isJsIdentChar(code[j])) {
+                j++;
+            }
+            const word = code.slice(i, j);
+            if (word === 'Y' && prevSigChar !== '.' && code.slice(j, j + 4) === '.use') {
+                const openParenIdx = skipWhitespaceAndComments(code, j + 4);
+                if (openParenIdx < code.length && code[openParenIdx] === '(') {
+                    const closeParenIdx = findMatchingDelimiter(code, openParenIdx, '(', ')');
+                    if (closeParenIdx !== -1) {
+                        const mods = extractStringLiteralsFromRange(code, openParenIdx + 1, closeParenIdx, true);
+                        const snippet = code.slice(i, closeParenIdx + 1);
+                        const blocked = /quizaccess_triview|\bM\.cfg\s*=|moodle-mod_quiz/i.test(snippet) ||
+                            mods.some((mod) => mod.indexOf('moodle-mod_quiz') === 0);
+                        const allowed = !blocked && mods.some((mod) => (
+                            SPA_ALLOWED_YUI_PREFIXES.some((prefix) => mod.indexOf(prefix) === 0)
+                        ));
+                        if (allowed) {
+                            out.push(`${snippet};`);
+                        }
+                        i = closeParenIdx + 1;
+                        prevSigChar = ')';
+                        prevWord = '';
+                        continue;
+                    }
+                }
+            }
+            prevWord = word;
+            prevSigChar = code[j - 1];
+            i = j;
+            continue;
+        }
+        prevSigChar = ch;
+        prevWord = '';
+        i++;
+    }
+};
+
+/**
+ * Synchronizes missing <link rel="stylesheet"> tags from the incoming document <head>.
+ *
+ * Ensures styles needed by qtype_* or editor_tiny on later quiz pages are loaded cleanly.
+ *
+ * @param {Document} parsedDoc Parsed HTML document from SPA navigation response.
+ * @param {string} baseUrl Target URL for resolving relative hrefs.
+ */
+const syncStylesheetsFromParsedDoc = (parsedDoc, baseUrl) => {
+    if (!parsedDoc || !document.head) {
+        return;
+    }
+    const existingHrefs = new Set();
+    document.querySelectorAll('link[rel="stylesheet"][href]').forEach((linkEl) => {
+        const rawHref = linkEl.getAttribute('href');
+        if (!rawHref) {
+            return;
+        }
+        try {
+            existingHrefs.add(new window.URL(rawHref, window.location.href).href);
+        } catch (err) {
+            existingHrefs.add(rawHref);
+        }
+    });
+
+    parsedDoc.querySelectorAll('link[rel="stylesheet"][href]').forEach((incomingLink) => {
+        const rawHref = incomingLink.getAttribute('href');
+        if (!rawHref) {
+            return;
+        }
+        let resolvedUrl = null;
+        try {
+            resolvedUrl = new window.URL(rawHref, baseUrl || window.location.href);
+        } catch (err) {
+            return;
+        }
+        if (resolvedUrl.protocol !== 'http:' && resolvedUrl.protocol !== 'https:') {
+            return;
+        }
+        if (existingHrefs.has(resolvedUrl.href)) {
+            return;
+        }
+        existingHrefs.add(resolvedUrl.href);
+        const newLink = document.createElement('link');
+        newLink.rel = 'stylesheet';
+        newLink.href = resolvedUrl.href;
+        ['type', 'media', 'crossorigin', 'integrity'].forEach((attr) => {
+            const val = incomingLink.getAttribute(attr);
+            if (val) {
+                newLink.setAttribute(attr, val);
+            }
+        });
+        document.head.appendChild(newLink);
+    });
+};
+
+/**
+ * Loads any missing external question/editor/media <script src> assets from the incoming document.
+ *
+ * @param {Document} parsedDoc Parsed HTML document from SPA navigation response.
+ * @param {string} baseUrl Target URL for resolving relative script URLs.
+ * @return {Promise<void>|null} Promise waiting for added scripts, or null if none were missing.
+ */
+const syncExternalWidgetScriptsFromParsedDoc = (parsedDoc, baseUrl) => {
+    if (!parsedDoc || !document.head) {
+        return null;
+    }
+    const existingSrcs = new Set();
+    document.querySelectorAll('script[src]').forEach((scriptEl) => {
+        const rawSrc = scriptEl.getAttribute('src');
+        if (!rawSrc) {
+            return;
+        }
+        try {
+            existingSrcs.add(new window.URL(rawSrc, window.location.href).href);
+        } catch (err) {
+            existingSrcs.add(rawSrc);
+        }
+    });
+
+    const nonce = getDocumentScriptNonce();
+    const loadPromises = [];
+
+    parsedDoc.querySelectorAll('script[src]').forEach((incomingScript) => {
+        const rawSrc = incomingScript.getAttribute('src');
+        if (!rawSrc || !isExecutableScriptElement(incomingScript)) {
+            return;
+        }
+        let resolvedUrl = null;
+        try {
+            resolvedUrl = new window.URL(rawSrc, baseUrl || window.location.href);
+        } catch (err) {
+            return;
+        }
+        if (resolvedUrl.origin !== window.location.origin) {
+            return;
+        }
+        if (existingSrcs.has(resolvedUrl.href)) {
+            return;
+        }
+        const path = resolvedUrl.pathname || '';
+        if (/quizaccess_triview|require(?:\.min)?\.js|yui_combo/i.test(path)) {
+            return;
+        }
+        const isWidgetScript = SPA_EXTERNAL_WIDGET_PATH_MARKERS.some((marker) => path.indexOf(marker) !== -1);
+        if (!isWidgetScript) {
+            return;
+        }
+        existingSrcs.add(resolvedUrl.href);
+        const scriptEl = document.createElement('script');
+        scriptEl.src = resolvedUrl.href;
+        scriptEl.async = false;
+        if (nonce) {
+            scriptEl.nonce = nonce;
+        }
+        loadPromises.push(new Promise((resolve) => {
+            const done = () => resolve();
+            scriptEl.addEventListener('load', done, {once: true});
+            scriptEl.addEventListener('error', done, {once: true});
+        }));
+        document.head.appendChild(scriptEl);
+    });
+
+    if (!loadPromises.length) {
+        return null;
+    }
+    return Promise.race([
+        Promise.all(loadPromises),
+        new Promise((resolve) => window.setTimeout(resolve, 2500)),
+    ]);
+};
+
+/**
+ * Safely merges incoming M.str language strings and M.yui.add_module() definitions without touching M.cfg.
  *
  * @param {Document} parsedDoc Parsed HTML document from SPA navigation response.
  */
-const runParsedQuestionAmdCalls = (parsedDoc) => {
-    if (!parsedDoc || typeof window.require !== 'function') {
+const mergeParsedMoodleStringsAndYuiModules = (parsedDoc) => {
+    if (!parsedDoc || !window.M) {
         return;
     }
-    const skipPrefixes = [
-        'quizaccess_triview/',
-        'core/first',
-        'core/prefetch',
-        'core/log',
-        'core/page_global',
-        'core/utility',
-        'core/session/',
-        'core_user/',
-        'mod_quiz/submission_confirmation',
-    ];
     const scripts = Array.from(parsedDoc.querySelectorAll('script:not([src])'));
-    const markerRe = /require\(\s*\[\s*'([^']+)'\s*\]\s*,\s*function\s*\(\s*amd\s*\)\s*\{\s*amd\.([a-zA-Z0-9_]+)\s*\(/g;
-
     scripts.forEach((scriptEl) => {
-        const code = scriptEl.textContent || '';
-        if (!code || code.indexOf('require(') === -1) {
+        if (!isExecutableScriptElement(scriptEl)) {
             return;
         }
-        markerRe.lastIndex = 0;
-        let match;
-        while ((match = markerRe.exec(code)) !== null) {
-            const modName = match[1];
-            const funcName = match[2];
-            if (skipPrefixes.some((p) => modName.indexOf(p) === 0)) {
-                continue;
-            }
-            const argsStart = markerRe.lastIndex;
-            let depth = 1;
-            let inStr = false;
-            let escaped = false;
-            let quoteChar = '';
-            let i = argsStart;
-            for (; i < code.length && depth > 0; i++) {
-                const ch = code[i];
-                if (inStr) {
-                    if (escaped) {
-                        escaped = false;
-                    } else if (ch === '\\') {
-                        escaped = true;
-                    } else if (ch === quoteChar) {
-                        inStr = false;
-                    }
-                } else if (ch === '"' || ch === '\'') {
-                    inStr = true;
-                    quoteChar = ch;
-                } else if (ch === '(') {
-                    depth++;
-                } else if (ch === ')') {
-                    depth--;
-                }
-            }
-            if (depth !== 0) {
-                continue;
-            }
-            const argsText = code.slice(argsStart, i - 1).trim();
-            let parsedArgs = [];
-            if (argsText !== '') {
-                try {
-                    parsedArgs = JSON.parse(`[${argsText}]`);
-                } catch (err) {
-                    window.console.warn(`[quizaccess_triview] Skipping unparseable AMD args for ${modName}.${funcName}:`, err);
-                    continue;
-                }
-            }
+        if (typeof scriptEl.closest === 'function' && scriptEl.closest('#responseform')) {
+            return;
+        }
+        const clean = stripScriptCdata(scriptEl.textContent || '');
+        if (!clean) {
+            return;
+        }
+        const strMatch = clean.match(/^M\.str\s*=\s*(\{[\s\S]*\})\s*;?$/);
+        if (strMatch) {
             try {
-                window.require([modName], (amd) => {
-                    if (amd && typeof amd[funcName] === 'function') {
-                        amd[funcName](...parsedArgs);
-                    }
-                });
+                const parsedStr = JSON.parse(strMatch[1]);
+                if (parsedStr && typeof parsedStr === 'object') {
+                    window.M.str = window.M.str || {};
+                    Object.keys(parsedStr).forEach((component) => {
+                        const compStrings = parsedStr[component];
+                        if (!compStrings || typeof compStrings !== 'object') {
+                            return;
+                        }
+                        if (!window.M.str[component] || typeof window.M.str[component] !== 'object') {
+                            window.M.str[component] = {};
+                        }
+                        Object.keys(compStrings).forEach((key) => {
+                            if (!Object.prototype.hasOwnProperty.call(window.M.str[component], key)) {
+                                window.M.str[component][key] = compStrings[key];
+                            }
+                        });
+                    });
+                }
             } catch (err) {
-                window.console.warn(`[quizaccess_triview] Failed to initialize ${modName}.${funcName}:`, err);
+                // Ignore non-JSON M.str blocks safely.
+            }
+            return;
+        }
+        const yuiModMatch = clean.match(/^M\.yui\.add_module\(\s*(\{[\s\S]*\})\s*\)\s*;?$/);
+        if (yuiModMatch && window.M.yui && typeof window.M.yui.add_module === 'function') {
+            try {
+                const parsedModules = JSON.parse(yuiModMatch[1]);
+                if (parsedModules && typeof parsedModules === 'object') {
+                    window.M.yui.add_module(parsedModules);
+                }
+            } catch (err) {
+                // Ignore non-JSON M.yui.add_module blocks safely.
             }
         }
     });
+};
+
+/**
+ * Extracts and safely executes question, editor_tiny, Atto, filemanager, and media init scripts from parsedDoc.
+ *
+ * Strictly excludes quizaccess_triview/attempt_guard and never overwrites global M.cfg or RequireJS config.
+ *
+ * @param {Document} parsedDoc Parsed HTML document from SPA navigation response.
+ * @param {string} baseUrl Target URL for resolving relative asset URLs.
+ * @param {Function|null} onAfterInit Optional callback invoked after inline widget scripts run.
+ */
+const runParsedQuestionAndEditorScripts = (parsedDoc, baseUrl, onAfterInit = null) => {
+    if (!parsedDoc) {
+        return;
+    }
+
+    mergeParsedMoodleStringsAndYuiModules(parsedDoc);
+
+    const amdSnippets = [];
+    const yuiSnippets = [];
+    const scripts = Array.from(parsedDoc.querySelectorAll('script:not([src])'));
+
+    scripts.forEach((scriptEl) => {
+        if (!isExecutableScriptElement(scriptEl)) {
+            return;
+        }
+        if (typeof scriptEl.closest === 'function' && scriptEl.closest('#responseform')) {
+            return;
+        }
+        const clean = stripScriptCdata(scriptEl.textContent || '');
+        if (!clean) {
+            return;
+        }
+        // Never re-execute global Moodle bootstrap, M.cfg, YUI_config, or RequireJS base configuration scripts.
+        if (
+            /^\s*var\s+M\s*=\s*\{\s*\}/.test(clean) ||
+            /^\s*var\s+require\s*=\s*\{/.test(clean) ||
+            /(?:^|[\s;])M\.cfg\s*=/.test(clean) ||
+            /(?:^|[\s;])YUI_config\s*=/.test(clean) ||
+            /^M\.str\s*=/.test(clean) ||
+            /^M\.yui\.add_module\s*\(/.test(clean)
+        ) {
+            return;
+        }
+        if (clean.indexOf('require') !== -1) {
+            extractSafeAmdSnippets(clean, amdSnippets);
+        }
+        if (clean.indexOf('Y.use') !== -1) {
+            extractSafeYuiSnippets(clean, yuiSnippets);
+        }
+    });
+
+    const executeExtractedWidgets = () => {
+        if (amdSnippets.length && typeof window.require === 'function') {
+            amdSnippets.forEach((entry) => {
+                const wrapped = `(function(){\ntry {\n${entry.code}\n} catch (err) {\n` +
+                    'if (window.console && window.console.warn) {\n' +
+                    'window.console.warn("[quizaccess_triview] SPA AMD widget init error:", err);\n' +
+                    '}\n}\n})();';
+                try {
+                    executeInlineScriptSafely(wrapped);
+                } catch (err) {
+                    window.console.warn('[quizaccess_triview] Failed to run SPA AMD block:', err);
+                }
+            });
+        }
+
+        if (yuiSnippets.length) {
+            yuiSnippets.forEach((snippet) => {
+                const wrapped = '(function(){\n' +
+                    'if (typeof window.Y === "undefined" || !window.Y || typeof window.Y.use !== "function") { return; }\n' +
+                    'var Y = window.Y;\n' +
+                    `try {\n${snippet}\n} catch (err) {\n` +
+                    'if (window.console && window.console.warn) {\n' +
+                    'window.console.warn("[quizaccess_triview] SPA YUI widget init error:", err);\n' +
+                    '}\n}\n})();';
+                try {
+                    executeInlineScriptSafely(wrapped);
+                } catch (err) {
+                    window.console.warn('[quizaccess_triview] Failed to run SPA YUI block:', err);
+                }
+            });
+        }
+
+        if (typeof onAfterInit === 'function') {
+            onAfterInit();
+        }
+    };
+
+    const externalScriptsWait = syncExternalWidgetScriptsFromParsedDoc(parsedDoc, baseUrl);
+    if (externalScriptsWait) {
+        externalScriptsWait.then(executeExtractedWidgets).catch(executeExtractedWidgets);
+    } else {
+        executeExtractedWidgets();
+    }
 };
 
 /**
@@ -597,6 +1517,173 @@ const safePlayVideo = (videoEl) => {
     if (videoEl && typeof videoEl.play === 'function') {
         videoEl.play().catch(() => null);
     }
+};
+
+/**
+ * Ensures <meta name="google" content="notranslate"> is present in the target document <head>.
+ *
+ * @param {Document|null} targetDoc Document whose <head> should receive the meta directive.
+ */
+const ensureNotranslateMeta = (targetDoc) => {
+    if (!targetDoc || !targetDoc.head) {
+        return;
+    }
+    const existing = targetDoc.querySelectorAll('meta[name="google" i]');
+    for (let i = 0; i < existing.length; i++) {
+        const content = String(existing[i].getAttribute('content') || '').toLowerCase();
+        if (content.indexOf('notranslate') !== -1) {
+            return;
+        }
+    }
+    const meta = targetDoc.createElement('meta');
+    meta.setAttribute('name', 'google');
+    meta.setAttribute('content', 'notranslate');
+    targetDoc.head.appendChild(meta);
+};
+
+/**
+ * Applies W3C translate="no" and the standard notranslate class to an element if missing.
+ *
+ * @param {Element|null} el Target DOM element.
+ */
+const markElementNoTranslate = (el) => {
+    if (!el || el.nodeType !== 1) {
+        return;
+    }
+    if (el.getAttribute('translate') !== 'no') {
+        el.setAttribute('translate', 'no');
+    }
+    if (el.classList && !el.classList.contains('notranslate')) {
+        el.classList.add('notranslate');
+    }
+};
+
+/**
+ * Hardens a student writing control against inline translation, spellcheck, and autocorrection.
+ *
+ * @param {Element|null} el Input, textarea, contenteditable region, or editor iframe/body.
+ */
+const applyNoTranslateToWritingField = (el) => {
+    if (!el || el.nodeType !== 1) {
+        return;
+    }
+    markElementNoTranslate(el);
+    if (el.spellcheck !== false) {
+        el.spellcheck = false;
+    }
+    if (el.getAttribute('spellcheck') !== 'false') {
+        el.setAttribute('spellcheck', 'false');
+    }
+    if (el.getAttribute('autocorrect') !== 'off') {
+        el.setAttribute('autocorrect', 'off');
+    }
+    if (el.getAttribute('autocapitalize') !== 'off') {
+        el.setAttribute('autocapitalize', 'off');
+    }
+};
+
+/**
+ * Checks whether an element belongs to an editable student answer area or TriView overlay.
+ *
+ * @param {Element|null} el Candidate element.
+ * @return {boolean}
+ */
+const isExcludedFromTranslationDetection = (el) => {
+    if (!el || el.nodeType !== 1 || typeof el.closest !== 'function') {
+        return false;
+    }
+    return Boolean(el.closest(TRANSLATE_EDITOR_EXCLUSION_SELECTOR));
+};
+
+/**
+ * Checks whether a <font> element carries translation-extension markers rather than legacy authoring HTML.
+ *
+ * @param {Element|null} fontEl Candidate <font> element.
+ * @return {boolean}
+ */
+const isTranslatorInjectedFont = (fontEl) => {
+    if (!fontEl || fontEl.nodeType !== 1) {
+        return false;
+    }
+    if (fontEl.classList && fontEl.classList.contains('goog-text-highlight')) {
+        return true;
+    }
+    if (fontEl.hasAttribute('_msttexthash') || fontEl.hasAttribute('_mstmutation')) {
+        return true;
+    }
+    return Boolean(
+        fontEl.style &&
+        fontEl.style.verticalAlign === 'inherit' &&
+        !fontEl.hasAttribute('color') &&
+        !fontEl.hasAttribute('face') &&
+        !fontEl.hasAttribute('size')
+    );
+};
+
+/**
+ * Inspects the live DOM for active browser or extension translation artifacts.
+ *
+ * @param {WeakSet} preexistingQtextFonts Baseline non-translator <font> nodes inside .que .qtext.
+ * @return {{signal: string, detail: string}|null} Detected translation info or null if clean.
+ */
+const detectActiveTranslationInDom = (preexistingQtextFonts) => {
+    const roots = [document.documentElement, document.body];
+    for (let i = 0; i < roots.length; i++) {
+        const root = roots[i];
+        if (!root) {
+            continue;
+        }
+        if (root.classList && (root.classList.contains('translated-ltr') || root.classList.contains('translated-rtl'))) {
+            return {signal: 'root_class', detail: 'Google Translate'};
+        }
+        if (root.hasAttribute('_msttexthash') || root.hasAttribute('_mstmutation')) {
+            return {signal: 'root_ms', detail: 'Microsoft Edge Translate'};
+        }
+        if (root.hasAttribute('data-immersive-translate-walked')) {
+            return {signal: 'root_immersive', detail: 'Immersive Translate'};
+        }
+    }
+
+    const extNodes = document.querySelectorAll(TRANSLATE_EXTENSION_NODE_SELECTOR);
+    for (let i = 0; i < extNodes.length; i++) {
+        const node = extNodes[i];
+        if (typeof node.closest === 'function' && node.closest('#quizaccess-triview-guard-root')) {
+            continue;
+        }
+        const tag = node.tagName ? node.tagName.toUpperCase() : '';
+        if (tag === 'DEEPL-INLINE-TRANSLATE') {
+            return {signal: 'ext_deepl', detail: 'DeepL Translate'};
+        }
+        if (node.classList && node.classList.contains('immersive-translate-target-wrapper')) {
+            return {signal: 'ext_immersive', detail: 'Immersive Translate'};
+        }
+        return {signal: 'ext_google', detail: 'Google Translate'};
+    }
+
+    const attrNodes = document.querySelectorAll(TRANSLATE_SUBTREE_ATTR_SELECTOR);
+    for (let i = 0; i < attrNodes.length; i++) {
+        const node = attrNodes[i];
+        if (isExcludedFromTranslationDetection(node)) {
+            continue;
+        }
+        if (node.hasAttribute('data-immersive-translate-walked')) {
+            return {signal: 'subtree_immersive', detail: 'Immersive Translate'};
+        }
+        return {signal: 'subtree_ms', detail: 'Microsoft Edge Translate'};
+    }
+
+    const qtextFonts = document.querySelectorAll('.que .qtext font');
+    for (let i = 0; i < qtextFonts.length; i++) {
+        const fontEl = qtextFonts[i];
+        if (isExcludedFromTranslationDetection(fontEl)) {
+            continue;
+        }
+        if (isTranslatorInjectedFont(fontEl) || !preexistingQtextFonts.has(fontEl)) {
+            return {signal: 'qtext_font', detail: 'DOM <font> injection'};
+        }
+    }
+
+    return null;
 };
 
 /**
@@ -612,6 +1699,7 @@ const parseGuardConfig = (config) => {
     const reqAudio = Boolean(config.reqaudio);
     const reqFocus = config.reqfocus !== undefined ? Boolean(config.reqfocus) : true;
     const reqClipboard = config.reqclipboard !== undefined ? Boolean(config.reqclipboard) : true;
+    const reqNoTranslate = config.reqnotranslate !== undefined ? Boolean(config.reqnotranslate) : true;
     const canUseMobileFallback = Boolean(config.canusemobilefallback);
     const isMobileDevice = isMobileOrTabletDevice();
     const hasDisplayMedia = Boolean(
@@ -645,6 +1733,7 @@ const parseGuardConfig = (config) => {
         reqAudio,
         reqFocus,
         reqClipboard,
+        reqNoTranslate,
         canUseMobileFallback,
         isMobileDevice,
         initialFallbackMobile,
@@ -668,6 +1757,8 @@ const loadGuardSessionCounters = (sessionid) => {
     let initialCamMinimized = false;
     let initialFocusCount = 0;
     let initialClipboardCount = 0;
+    let initialTranslateCount = 0;
+    let initialTranslateCooldownUntil = 0;
     try {
         const storedCamMin = window.sessionStorage.getItem(`quizaccess_triview_cam_min_${sessionid}`);
         if (storedCamMin !== null) {
@@ -686,12 +1777,28 @@ const loadGuardSessionCounters = (sessionid) => {
         if (Number.isFinite(storedClipboard) && storedClipboard > 0) {
             initialClipboardCount = Math.floor(storedClipboard);
         }
+        const storedTranslate = Number(window.sessionStorage.getItem(`quizaccess_triview_tr_cnt_${sessionid}`) || 0);
+        if (Number.isFinite(storedTranslate) && storedTranslate > 0) {
+            initialTranslateCount = Math.floor(storedTranslate);
+        }
+        const storedTrCooldown = Number(window.sessionStorage.getItem(`quizaccess_triview_tr_cd_${sessionid}`) || 0);
+        if (Number.isFinite(storedTrCooldown) && storedTrCooldown > Date.now()) {
+            initialTranslateCooldownUntil = Math.floor(storedTrCooldown);
+        }
     } catch (err) {
         initialCamMinimized = false;
         initialFocusCount = 0;
         initialClipboardCount = 0;
+        initialTranslateCount = 0;
+        initialTranslateCooldownUntil = 0;
     }
-    return {initialCamMinimized, initialFocusCount, initialClipboardCount};
+    return {
+        initialCamMinimized,
+        initialFocusCount,
+        initialClipboardCount,
+        initialTranslateCount,
+        initialTranslateCooldownUntil,
+    };
 };
 
 const LOCK_OVERLAY_STRING_DEFAULTS = {
@@ -714,6 +1821,7 @@ const LOCK_OVERLAY_STRING_DEFAULTS = {
     actionaudio: ['actionAudio', 'Reactivate microphone'],
     actionexit: ['actionExit', 'Back to quiz'],
     actionfocusack: ['focusAckBtn', 'Understood, return to exam'],
+    actiontranslatereload: ['translateReloadBtn', 'Reload in original language'],
     closeexit: ['closeExit', 'Exit to quiz page'],
     sidecamtitle: ['sidecamTitle', 'Reconnect your mobile side camera'],
     sidecamhint: ['sidecamHint', 'If you closed the tab on your phone, scan this QR code to reconnect.'],
@@ -754,9 +1862,10 @@ const buildLockOverlayContext = (cfg, state) => {
  * @param {Object} config Server-provided configuration object.
  */
 export const init = (config) => {
-    if (window.__triviewAttemptGuardInitialized) {
+    if (window.__triviewGuardInitialized || window.__triviewAttemptGuardInitialized) {
         return;
     }
+    window.__triviewGuardInitialized = true;
     window.__triviewAttemptGuardInitialized = true;
 
     const cfg = parseGuardConfig(config);
@@ -769,6 +1878,7 @@ export const init = (config) => {
         reqAudio,
         reqFocus,
         reqClipboard,
+        reqNoTranslate,
         canUseMobileFallback,
         isMobileDevice,
         initialFallbackMobile,
@@ -785,7 +1895,13 @@ export const init = (config) => {
         return;
     }
 
-    const {initialCamMinimized, initialFocusCount, initialClipboardCount} = loadGuardSessionCounters(sessionid);
+    const {
+        initialCamMinimized,
+        initialFocusCount,
+        initialClipboardCount,
+        initialTranslateCount,
+        initialTranslateCooldownUntil,
+    } = loadGuardSessionCounters(sessionid);
 
     const state = {
         webcamOk: !reqWebcam,
@@ -821,6 +1937,13 @@ export const init = (config) => {
         clipboardLastKind: '',
         clipboardToastTimer: null,
         clipboardToastHideTimer: null,
+        translateAlertOpen: false,
+        translateDetectedDetail: '',
+        translateCount: initialTranslateCount,
+        translateCooldownUntil: initialTranslateCooldownUntil,
+        translateIncidentLogged: false,
+        translateDebounceTimer: null,
+        translateRecheckTimer: null,
         internalDragActive: false,
         mediaPickerCount: 0,
         mediaPickerGraceUntil: 0,
@@ -828,8 +1951,12 @@ export const init = (config) => {
         teardownFocusGuard: null,
         teardownSplitScreenGuard: null,
         teardownClipboardGuard: null,
+        teardownTranslateGuard: null,
         teardownExamMediaGuard: null,
         refreshClipboardIframes: null,
+        refreshNoTranslate: null,
+        scheduleTranslationCheck: null,
+        evaluateTranslationNow: null,
         examMediaPlaying: false,
         examMediaGraceUntil: 0,
         lockReason: cfg.initialLockReason,
@@ -909,6 +2036,9 @@ export const init = (config) => {
     let focusBoxEl = null;
     let focusCountEl = null;
     let focusAckBtn = null;
+    let translateBoxEl = null;
+    let translateDetailEl = null;
+    let translateReloadBtn = null;
     let screenBtn = null;
     let webcamBtn = null;
     let audioBtn = null;
@@ -1672,6 +2802,9 @@ export const init = (config) => {
 
         const registeredDocs = new Map();
         const boundIframes = new WeakSet();
+        const hookedTinyApis = new WeakSet();
+        const hookedTinyEditors = new WeakSet();
+        const tinyApiTeardowns = [];
         const pendingScanTimers = new Set();
         let domObserver = null;
 
@@ -1686,13 +2819,13 @@ export const init = (config) => {
             });
         };
 
-        const bindClipboardListenersToDoc = (targetDoc, isEditorIframe) => {
+        const bindClipboardListenersToDoc = (targetDoc, isEditorIframe, forceRebind = false) => {
             if (!targetDoc || state.destroyed) {
                 return;
             }
             const existing = registeredDocs.get(targetDoc);
             if (existing) {
-                if (existing.body === targetDoc.body) {
+                if (!forceRebind && existing.body === targetDoc.body) {
                     return;
                 }
                 if (typeof existing.teardown === 'function') {
@@ -1888,17 +3021,99 @@ export const init = (config) => {
             });
         };
 
-        const scheduleDeferredIframeScan = () => {
+        const bindTinyEditorClipboard = (editor) => {
+            if (!editor || editor.removed || state.destroyed || hookedTinyEditors.has(editor)) {
+                return;
+            }
+            hookedTinyEditors.add(editor);
+
+            const attachEditorDoc = (forceRebind) => {
+                if (state.destroyed || editor.removed) {
+                    return;
+                }
+                if (editor.iframeElement) {
+                    inspectIframe(editor.iframeElement);
+                }
+                try {
+                    const editorDoc = typeof editor.getDoc === 'function' ? editor.getDoc() : null;
+                    if (editorDoc) {
+                        bindClipboardListenersToDoc(editorDoc, true, forceRebind);
+                    }
+                } catch (err) {
+                    // Ignore TinyMCE iframe doc access warnings.
+                }
+            };
+
+            attachEditorDoc(false);
+            if (typeof editor.on === 'function') {
+                editor.on('init', () => {
+                    attachEditorDoc(true);
+                });
+                editor.on('PostRender', () => {
+                    attachEditorDoc(false);
+                });
+                editor.on('focus', () => {
+                    attachEditorDoc(false);
+                });
+            }
+        };
+
+        const hookTinyMceClipboard = () => {
+            if (state.destroyed) {
+                return false;
+            }
+            const editorApi = window.tinyMCE || window.tinymce;
+            if (!editorApi) {
+                return false;
+            }
+            if (!hookedTinyApis.has(editorApi)) {
+                hookedTinyApis.add(editorApi);
+                if (typeof editorApi.on === 'function') {
+                    const onAddEditor = (evt) => {
+                        if (evt && evt.editor) {
+                            bindTinyEditorClipboard(evt.editor);
+                        }
+                    };
+                    editorApi.on('AddEditor', onAddEditor);
+                    tinyApiTeardowns.push(() => {
+                        if (typeof editorApi.off === 'function') {
+                            try {
+                                editorApi.off('AddEditor', onAddEditor);
+                            } catch (err) {
+                                // Ignore TinyMCE off() cleanup warnings.
+                            }
+                        }
+                    });
+                }
+            }
+            if (typeof editorApi.get === 'function') {
+                try {
+                    const editors = editorApi.get();
+                    if (Array.isArray(editors)) {
+                        editors.forEach((ed) => {
+                            bindTinyEditorClipboard(ed);
+                        });
+                    }
+                } catch (err) {
+                    // Ignore TinyMCE editor enumeration warnings.
+                }
+            }
+            return true;
+        };
+
+        const scheduleDeferredIframeScan = (delayMs = 250) => {
             const timerId = window.setTimeout(() => {
                 pendingScanTimers.delete(timerId);
                 if (!state.destroyed) {
+                    hookTinyMceClipboard();
                     attachToIframes(document);
                 }
-            }, 250);
+            }, delayMs);
             pendingScanTimers.add(timerId);
         };
 
         bindClipboardListenersToDoc(document, false);
+        hookTinyMceClipboard();
         attachToIframes(document);
 
         const onFocusIn = (e) => {
@@ -1943,7 +3158,8 @@ export const init = (config) => {
                     }
                 }
                 if (foundIframeOrEditor) {
-                    scheduleDeferredIframeScan();
+                    hookTinyMceClipboard();
+                    scheduleDeferredIframeScan(250);
                 }
             });
             domObserver.observe(document.body, {
@@ -1953,8 +3169,11 @@ export const init = (config) => {
         }
 
         state.refreshClipboardIframes = (rootNode) => {
+            hookTinyMceClipboard();
             attachToIframes(rootNode || document);
-            scheduleDeferredIframeScan();
+            scheduleDeferredIframeScan(250);
+            scheduleDeferredIframeScan(800);
+            scheduleDeferredIframeScan(1800);
         };
 
         state.teardownClipboardGuard = () => {
@@ -1964,6 +3183,8 @@ export const init = (config) => {
                 domObserver.disconnect();
                 domObserver = null;
             }
+            tinyApiTeardowns.forEach((fn) => fn());
+            tinyApiTeardowns.length = 0;
             pendingScanTimers.forEach((timerId) => window.clearTimeout(timerId));
             pendingScanTimers.clear();
             registeredDocs.forEach((entry) => {
@@ -1981,6 +3202,458 @@ export const init = (config) => {
                 state.clipboardToastHideTimer = null;
             }
             document.body.classList.remove('quizaccess-triview-noprint', 'quizaccess-triview-noclipboard');
+        };
+    };
+
+    const reloadCleanFromTranslate = () => {
+        if (state.destroyed) {
+            return;
+        }
+        state.leavingAttempt = true;
+        try {
+            window.sessionStorage.setItem(`quizaccess_triview_tr_reload_${sessionid}`, '1');
+        } catch (err) {
+            // Ignore storage quota or private mode errors.
+        }
+        markFormClean(document.getElementById('responseform'));
+        flushAudioClipIfReady(AUDIO_PARTIAL_MIN_MS, false).catch(() => null).finally(() => {
+            window.location.reload();
+        });
+    };
+
+    const setupNoTranslateGuard = () => {
+        if (!reqNoTranslate || typeof state.teardownTranslateGuard === 'function') {
+            return;
+        }
+
+        const preexistingQtextFonts = new WeakSet();
+        const boundTranslateIframes = new WeakSet();
+        const hookedTinyApis = new WeakSet();
+        const hookedTinyEditors = new WeakSet();
+        const tinyApiTeardowns = [];
+        const pendingScanTimers = new Set();
+        let applyingNoTranslate = false;
+        let rootAttrObserver = null;
+        let domTranslateObserver = null;
+
+        const snapshotPreexistingQtextFonts = (rootNode = document) => {
+            if (!rootNode || typeof rootNode.querySelectorAll !== 'function') {
+                return;
+            }
+            rootNode.querySelectorAll('.que .qtext font').forEach((fontEl) => {
+                if (!isExcludedFromTranslationDetection(fontEl) && !isTranslatorInjectedFont(fontEl)) {
+                    preexistingQtextFonts.add(fontEl);
+                }
+            });
+        };
+
+        const isEditableTinyIframe = (iframe, doc) => {
+            if (!doc) {
+                return false;
+            }
+            if (iframe.classList && iframe.classList.contains('tox-edit-area__iframe')) {
+                return true;
+            }
+            if (iframe.id && iframe.id.endsWith('_ifr')) {
+                return true;
+            }
+            if (typeof iframe.closest === 'function' && iframe.closest('.tox-tinymce, .editor_atto, .qtype_essay')) {
+                return true;
+            }
+            if (doc.designMode === 'on') {
+                return true;
+            }
+            return Boolean(
+                doc.body &&
+                (doc.body.isContentEditable || doc.body.getAttribute('contenteditable') === 'true')
+            );
+        };
+
+        const applyNoTranslateToIframe = (iframe) => {
+            if (!iframe || state.destroyed) {
+                return;
+            }
+            applyNoTranslateToWritingField(iframe);
+            if (!boundTranslateIframes.has(iframe)) {
+                boundTranslateIframes.add(iframe);
+                iframe.addEventListener('load', () => {
+                    applyNoTranslateToIframe(iframe);
+                });
+            }
+            try {
+                const frameDoc = iframe.contentDocument;
+                if (frameDoc && isEditableTinyIframe(iframe, frameDoc)) {
+                    ensureNotranslateMeta(frameDoc);
+                    markElementNoTranslate(frameDoc.documentElement);
+                    applyNoTranslateToWritingField(frameDoc.body);
+                }
+            } catch (err) {
+                // Ignore cross-origin iframes safely.
+            }
+        };
+
+        const bindTinyEditorNoTranslate = (editor) => {
+            if (!editor || editor.removed || state.destroyed || hookedTinyEditors.has(editor)) {
+                return;
+            }
+            hookedTinyEditors.add(editor);
+
+            const applyEditorDoc = () => {
+                if (state.destroyed || editor.removed) {
+                    return;
+                }
+                if (editor.iframeElement) {
+                    applyNoTranslateToIframe(editor.iframeElement);
+                }
+                try {
+                    const editorDoc = typeof editor.getDoc === 'function' ? editor.getDoc() : null;
+                    if (editorDoc) {
+                        ensureNotranslateMeta(editorDoc);
+                        markElementNoTranslate(editorDoc.documentElement);
+                        applyNoTranslateToWritingField(editorDoc.body);
+                    }
+                } catch (err) {
+                    // Ignore TinyMCE iframe doc access warnings.
+                }
+            };
+
+            applyEditorDoc();
+            if (typeof editor.on === 'function') {
+                editor.on('init', applyEditorDoc);
+                editor.on('PostRender', applyEditorDoc);
+                editor.on('focus', applyEditorDoc);
+            }
+        };
+
+        const hookTinyMceNoTranslate = () => {
+            if (state.destroyed) {
+                return;
+            }
+            const editorApi = window.tinyMCE || window.tinymce;
+            if (!editorApi) {
+                return;
+            }
+            if (!hookedTinyApis.has(editorApi)) {
+                hookedTinyApis.add(editorApi);
+                if (typeof editorApi.on === 'function') {
+                    const onAddEditor = (evt) => {
+                        if (evt && evt.editor) {
+                            bindTinyEditorNoTranslate(evt.editor);
+                        }
+                    };
+                    editorApi.on('AddEditor', onAddEditor);
+                    tinyApiTeardowns.push(() => {
+                        if (typeof editorApi.off === 'function') {
+                            try {
+                                editorApi.off('AddEditor', onAddEditor);
+                            } catch (err) {
+                                // Ignore TinyMCE off() cleanup warnings.
+                            }
+                        }
+                    });
+                }
+            }
+            if (typeof editorApi.get === 'function') {
+                try {
+                    const editors = editorApi.get();
+                    if (Array.isArray(editors)) {
+                        editors.forEach((ed) => {
+                            bindTinyEditorNoTranslate(ed);
+                        });
+                    }
+                } catch (err) {
+                    // Ignore TinyMCE editor enumeration warnings.
+                }
+            }
+        };
+
+        const applyNoTranslateLayer1 = (rootNode = document) => {
+            if (state.destroyed || applyingNoTranslate) {
+                return;
+            }
+            applyingNoTranslate = true;
+            try {
+                ensureNotranslateMeta(document);
+                markElementNoTranslate(document.documentElement);
+                markElementNoTranslate(document.body);
+                markElementNoTranslate(document.getElementById('region-main'));
+                markElementNoTranslate(document.getElementById('responseform'));
+
+                const scope = (rootNode && typeof rootNode.querySelectorAll === 'function') ? rootNode : document;
+                if (rootNode && rootNode.nodeType === 1 && typeof rootNode.matches === 'function') {
+                    if (rootNode.matches('.que')) {
+                        markElementNoTranslate(rootNode);
+                    } else if (rootNode.matches(WRITING_FIELD_SELECTOR)) {
+                        applyNoTranslateToWritingField(rootNode);
+                    }
+                }
+                scope.querySelectorAll('.que').forEach((queEl) => {
+                    markElementNoTranslate(queEl);
+                });
+                const fieldScope = (scope === document)
+                    ? (document.getElementById('responseform') || document.getElementById('region-main') || document)
+                    : scope;
+                fieldScope.querySelectorAll(WRITING_FIELD_SELECTOR).forEach((fieldEl) => {
+                    if (!fieldEl.closest || !fieldEl.closest('#quizaccess-triview-guard-root')) {
+                        applyNoTranslateToWritingField(fieldEl);
+                    }
+                });
+                hookTinyMceNoTranslate();
+                fieldScope.querySelectorAll('iframe').forEach((iframe) => {
+                    if (
+                        (iframe.classList && iframe.classList.contains('tox-edit-area__iframe')) ||
+                        (iframe.id && iframe.id.endsWith('_ifr')) ||
+                        (typeof iframe.closest === 'function' &&
+                            iframe.closest('#responseform, .que, .tox-tinymce, .editor_atto, .qtype_essay'))
+                    ) {
+                        applyNoTranslateToIframe(iframe);
+                    }
+                });
+            } finally {
+                applyingNoTranslate = false;
+            }
+        };
+
+        const stopTranslateRecheckTimer = () => {
+            if (state.translateRecheckTimer !== null) {
+                window.clearInterval(state.translateRecheckTimer);
+                state.translateRecheckTimer = null;
+            }
+        };
+
+        const evaluateTranslationState = () => {
+            if (state.destroyed || state.leavingAttempt || state.spaNavigating) {
+                return;
+            }
+            const detection = detectActiveTranslationInDom(preexistingQtextFonts);
+            if (detection) {
+                const wasOpen = state.translateAlertOpen;
+                state.translateAlertOpen = true;
+                state.translateDetectedDetail = detection.detail;
+                if (!wasOpen) {
+                    state.translateCount += 1;
+                    try {
+                        window.sessionStorage.setItem(
+                            `quizaccess_triview_tr_cnt_${sessionid}`,
+                            String(state.translateCount)
+                        );
+                    } catch (err) {
+                        // Ignore storage quota or private mode errors.
+                    }
+                    const now = Date.now();
+                    if (now >= state.translateCooldownUntil) {
+                        state.translateCooldownUntil = now + TRANSLATE_COOLDOWN_MS;
+                        try {
+                            window.sessionStorage.setItem(
+                                `quizaccess_triview_tr_cd_${sessionid}`,
+                                String(state.translateCooldownUntil)
+                            );
+                        } catch (err) {
+                            // Ignore storage quota or private mode errors.
+                        }
+                        state.translateIncidentLogged = true;
+                        const noteTemplate = strings.translateIncidentNote ||
+                            'Automatic page translation detected ({detail}, events: {count}).';
+                        const humanNote = noteTemplate
+                            .replace('{detail}', detection.detail)
+                            .replace('{count}', String(state.translateCount));
+                        logIncident('translate', 'translate_detected', true, humanNote);
+                    }
+                    if (state.translateRecheckTimer === null) {
+                        state.translateRecheckTimer = window.setInterval(evaluateTranslationState, TRANSLATE_RECHECK_MS);
+                    }
+                }
+                if (typeof syncOverlayUI === 'function') {
+                    syncOverlayUI();
+                }
+                return;
+            }
+
+            if (state.translateAlertOpen) {
+                state.translateAlertOpen = false;
+                state.translateDetectedDetail = '';
+                stopTranslateRecheckTimer();
+                applyNoTranslateLayer1(document);
+                if (state.translateIncidentLogged) {
+                    state.translateIncidentLogged = false;
+                    logIncident(
+                        'translate',
+                        'translate_restored',
+                        false,
+                        strings.translateRestoredNote ||
+                            'Automatic translation disabled and original exam language restored.'
+                    );
+                }
+                if (typeof syncOverlayUI === 'function') {
+                    syncOverlayUI();
+                }
+                return;
+            }
+
+            let pendingCleanReload = false;
+            try {
+                if (window.sessionStorage.getItem(`quizaccess_triview_tr_reload_${sessionid}`) === '1') {
+                    window.sessionStorage.removeItem(`quizaccess_triview_tr_reload_${sessionid}`);
+                    pendingCleanReload = true;
+                }
+            } catch (err) {
+                pendingCleanReload = false;
+            }
+            if (pendingCleanReload) {
+                logIncident(
+                    'translate',
+                    'translate_restored',
+                    false,
+                    strings.translateRestoredNote ||
+                        'Automatic translation disabled and original exam language restored.'
+                );
+            }
+        };
+
+        const scheduleTranslationCheck = () => {
+            if (state.destroyed || state.leavingAttempt) {
+                return;
+            }
+            if (state.translateDebounceTimer !== null) {
+                window.clearTimeout(state.translateDebounceTimer);
+            }
+            state.translateDebounceTimer = window.setTimeout(() => {
+                state.translateDebounceTimer = null;
+                evaluateTranslationState();
+            }, TRANSLATE_DEBOUNCE_MS);
+        };
+
+        const scheduleDeferredTranslateScan = (delayMs) => {
+            const timerId = window.setTimeout(() => {
+                pendingScanTimers.delete(timerId);
+                if (!state.destroyed) {
+                    applyNoTranslateLayer1(document);
+                }
+            }, delayMs);
+            pendingScanTimers.add(timerId);
+        };
+
+        snapshotPreexistingQtextFonts(document);
+        applyNoTranslateLayer1(document);
+
+        if (typeof window.MutationObserver === 'function') {
+            rootAttrObserver = new window.MutationObserver(() => {
+                if (applyingNoTranslate || state.destroyed || state.spaNavigating) {
+                    return;
+                }
+                applyNoTranslateLayer1(document);
+                scheduleTranslationCheck();
+            });
+            const rootAttrOptions = {
+                attributes: true,
+                attributeFilter: ['class', 'translate', '_msttexthash', '_mstmutation', 'data-immersive-translate-walked'],
+            };
+            if (document.documentElement) {
+                rootAttrObserver.observe(document.documentElement, rootAttrOptions);
+            }
+            if (document.body) {
+                rootAttrObserver.observe(document.body, rootAttrOptions);
+
+                domTranslateObserver = new window.MutationObserver((mutations) => {
+                    if (applyingNoTranslate || state.destroyed || state.spaNavigating) {
+                        return;
+                    }
+                    let shouldCheckTranslate = false;
+                    let foundNewFormNodes = false;
+
+                    for (let i = 0; i < mutations.length; i++) {
+                        const mutation = mutations[i];
+                        const target = mutation.target;
+                        if (
+                            target &&
+                            target.nodeType === 1 &&
+                            typeof target.closest === 'function' &&
+                            target.closest('#quizaccess-triview-guard-root')
+                        ) {
+                            continue;
+                        }
+                        if (mutation.type === 'attributes') {
+                            if (target && target.nodeType === 1 && !isExcludedFromTranslationDetection(target)) {
+                                shouldCheckTranslate = true;
+                            }
+                            continue;
+                        }
+                        if (mutation.type === 'childList') {
+                            if (mutation.addedNodes && mutation.addedNodes.length) {
+                                for (let j = 0; j < mutation.addedNodes.length; j++) {
+                                    const node = mutation.addedNodes[j];
+                                    if (!node || node.nodeType !== 1) {
+                                        continue;
+                                    }
+                                    if (typeof node.closest === 'function' && node.closest('#quizaccess-triview-guard-root')) {
+                                        continue;
+                                    }
+                                    shouldCheckTranslate = true;
+                                    if (
+                                        node.tagName === 'IFRAME' ||
+                                        (typeof node.matches === 'function' &&
+                                            node.matches('.que, textarea, input, .tox-tinymce, .editor_atto')) ||
+                                        (typeof node.querySelector === 'function' &&
+                                            node.querySelector('iframe, .que, textarea, input, .tox-tinymce, .editor_atto'))
+                                    ) {
+                                        foundNewFormNodes = true;
+                                    }
+                                }
+                            }
+                            if (state.translateAlertOpen && mutation.removedNodes && mutation.removedNodes.length) {
+                                shouldCheckTranslate = true;
+                            }
+                        }
+                    }
+
+                    if (foundNewFormNodes) {
+                        applyNoTranslateLayer1(document);
+                        scheduleDeferredTranslateScan(250);
+                    }
+                    if (shouldCheckTranslate) {
+                        scheduleTranslationCheck();
+                    }
+                });
+                domTranslateObserver.observe(document.body, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['_msttexthash', '_mstmutation', 'data-immersive-translate-walked'],
+                });
+            }
+        }
+
+        state.refreshNoTranslate = (rootNode) => {
+            snapshotPreexistingQtextFonts(rootNode || document);
+            applyNoTranslateLayer1(rootNode || document);
+            scheduleDeferredTranslateScan(250);
+            scheduleDeferredTranslateScan(800);
+            scheduleDeferredTranslateScan(1800);
+        };
+        state.scheduleTranslationCheck = scheduleTranslationCheck;
+        state.evaluateTranslationNow = evaluateTranslationState;
+
+        state.teardownTranslateGuard = () => {
+            if (rootAttrObserver) {
+                rootAttrObserver.disconnect();
+                rootAttrObserver = null;
+            }
+            if (domTranslateObserver) {
+                domTranslateObserver.disconnect();
+                domTranslateObserver = null;
+            }
+            if (state.translateDebounceTimer !== null) {
+                window.clearTimeout(state.translateDebounceTimer);
+                state.translateDebounceTimer = null;
+            }
+            stopTranslateRecheckTimer();
+            tinyApiTeardowns.forEach((fn) => fn());
+            tinyApiTeardowns.length = 0;
+            pendingScanTimers.forEach((timerId) => window.clearTimeout(timerId));
+            pendingScanTimers.clear();
+            if (document.body) {
+                document.body.classList.remove('quizaccess-triview-notranslate');
+            }
         };
     };
 
@@ -2022,10 +3695,12 @@ export const init = (config) => {
         }
     };
 
-    const syncOverlayLockTitle = (isInitialScreenPrompt, isFocusOnlyAlert) => {
+    const syncOverlayLockTitle = (isInitialScreenPrompt, isFocusOnlyAlert, isTranslateOnlyAlert) => {
         if (lockTitleEl) {
             if (isInitialScreenPrompt) {
                 lockTitleEl.textContent = strings.screenTitle || strings.lockTitle || 'Entire screen sharing required';
+            } else if (isTranslateOnlyAlert) {
+                lockTitleEl.textContent = strings.translateAlertTitle || 'Automatic translation detected';
             } else if (isFocusOnlyAlert) {
                 lockTitleEl.textContent = strings.focusAlertTitle || 'Attention — You left the exam window';
             } else {
@@ -2036,6 +3711,10 @@ export const init = (config) => {
             if (isInitialScreenPrompt) {
                 lockSubtitleEl.textContent = '';
                 lockSubtitleEl.classList.add('quizaccess-triview-hidden');
+            } else if (isTranslateOnlyAlert) {
+                lockSubtitleEl.textContent = strings.translateAlertSubtitle ||
+                    'Disable automatic browser or extension translation to continue';
+                lockSubtitleEl.classList.remove('quizaccess-triview-hidden');
             } else if (isFocusOnlyAlert) {
                 lockSubtitleEl.textContent = strings.focusAlertSubtitle || 'Tab or window switch detected';
                 lockSubtitleEl.classList.remove('quizaccess-triview-hidden');
@@ -2046,14 +3725,20 @@ export const init = (config) => {
         }
     };
 
-    const syncOverlayLockDetails = (isFocusAlert, isFocusOnlyAlert) => {
+    const syncOverlayLockDetails = (isFocusAlert, isFocusOnlyAlert, isTranslateAlert, isTranslateOnlyAlert) => {
         if (lockMsgEl) {
             let msgText = '';
-            if (isFocusOnlyAlert) {
+            if (isTranslateOnlyAlert) {
+                msgText = strings.translateAlertMessage || (
+                    'Automatic browser or extension translation is not permitted during this exam. ' +
+                    'Disable the translator for this site to continue.'
+                );
+            } else if (isFocusOnlyAlert) {
                 msgText = state.focusLockMessage || strings.focusAlertMessage || '';
             } else {
-                const fallbackMsg = state.focusAlertOpen ? state.focusLockMessage : '';
-                msgText = state.lockReason || fallbackMsg || strings.screenPrompt || '';
+                const translateFallback = isTranslateAlert ? (strings.translateAlertMessage || '') : '';
+                const focusFallback = isFocusAlert ? state.focusLockMessage : '';
+                msgText = state.lockReason || translateFallback || focusFallback || strings.screenPrompt || '';
             }
             lockMsgEl.textContent = msgText;
         }
@@ -2070,11 +3755,27 @@ export const init = (config) => {
         if (focusAckBtn) {
             focusAckBtn.classList.toggle('quizaccess-triview-hidden', !isFocusAlert);
         }
+        if (translateBoxEl && translateDetailEl) {
+            if (isTranslateAlert) {
+                const countText = (strings.translateAlertCount || 'Translation events detected in this attempt: {count}')
+                    .replace('{count}', String(state.translateCount));
+                translateDetailEl.textContent = state.translateDetectedDetail
+                    ? `${countText} (${state.translateDetectedDetail})`
+                    : countText;
+                translateBoxEl.classList.remove('quizaccess-triview-hidden');
+            } else {
+                translateDetailEl.textContent = '';
+                translateBoxEl.classList.add('quizaccess-triview-hidden');
+            }
+        }
+        if (translateReloadBtn) {
+            translateReloadBtn.classList.toggle('quizaccess-triview-hidden', !isTranslateAlert);
+        }
     };
 
     syncOverlayUI = () => {
         const sourcesOk = state.webcamOk && state.screenOk && state.sidecamOk && state.audioOk;
-        const allOk = sourcesOk && !state.focusAlertOpen;
+        const allOk = sourcesOk && !state.focusAlertOpen && !state.translateAlertOpen;
         document.body.classList.toggle('quizaccess-triview-locked', !allOk);
 
         updateHudMicUI(0, AUDIO_THRESHOLDS[audioSensitivity] || AUDIO_THRESHOLDS.medium);
@@ -2095,6 +3796,13 @@ export const init = (config) => {
             if (focusAckBtn) {
                 focusAckBtn.classList.add('quizaccess-triview-hidden');
             }
+            if (translateBoxEl && translateDetailEl) {
+                translateDetailEl.textContent = '';
+                translateBoxEl.classList.add('quizaccess-triview-hidden');
+            }
+            if (translateReloadBtn) {
+                translateReloadBtn.classList.add('quizaccess-triview-hidden');
+            }
             overlayEl.classList.add('quizaccess-triview-hidden');
             return;
         }
@@ -2105,11 +3813,13 @@ export const init = (config) => {
             !state.screenOk &&
             !state.incidentOpen.screen
         );
+        const isTranslateAlert = Boolean(state.translateAlertOpen);
+        const isTranslateOnlyAlert = Boolean(isTranslateAlert && sourcesOk && !isInitialScreenPrompt);
         const isFocusAlert = Boolean(state.focusAlertOpen && !isInitialScreenPrompt);
-        const isFocusOnlyAlert = Boolean(isFocusAlert && sourcesOk);
+        const isFocusOnlyAlert = Boolean(isFocusAlert && sourcesOk && !isTranslateAlert);
 
-        syncOverlayLockTitle(isInitialScreenPrompt, isFocusOnlyAlert);
-        syncOverlayLockDetails(isFocusAlert, isFocusOnlyAlert);
+        syncOverlayLockTitle(isInitialScreenPrompt, isFocusOnlyAlert, isTranslateOnlyAlert);
+        syncOverlayLockDetails(isFocusAlert, isFocusOnlyAlert, isTranslateAlert, isTranslateOnlyAlert);
         overlayEl.classList.remove('quizaccess-triview-hidden');
     };
 
@@ -3262,32 +4972,113 @@ export const init = (config) => {
         if (!form) {
             return;
         }
-        const editorApi = window.tinymce || window.tinyMCE;
-        if (editorApi && typeof editorApi.get === 'function') {
+        const editorApi = window.tinyMCE || window.tinymce;
+        if (!editorApi) {
+            return;
+        }
+        if (typeof editorApi.remove === 'function') {
+            try {
+                editorApi.remove('#responseform textarea');
+            } catch (err) {
+                // Ignore TinyMCE selector removal warnings.
+            }
+        }
+        if (typeof editorApi.get === 'function') {
             form.querySelectorAll('textarea').forEach((ta) => {
                 if (!ta.id) {
                     return;
                 }
                 try {
                     const inst = editorApi.get(ta.id);
-                    if (inst && typeof inst.remove === 'function') {
+                    if (inst && !inst.removed && typeof inst.remove === 'function') {
                         inst.remove();
                     }
                 } catch (err) {
-                    // Ignore TinyMCE cleanup errors.
+                    // Ignore TinyMCE per-textarea cleanup errors.
                 }
             });
+            try {
+                const remaining = editorApi.get();
+                if (Array.isArray(remaining)) {
+                    remaining.forEach((inst) => {
+                        if (!inst || inst.removed) {
+                            return;
+                        }
+                        const elm = typeof inst.getElement === 'function' ? inst.getElement() : inst.targetElm;
+                        if (!elm || !elm.isConnected || form.contains(elm)) {
+                            try {
+                                inst.remove();
+                            } catch (err) {
+                                // Ignore detached editor cleanup errors.
+                            }
+                        }
+                    });
+                }
+            } catch (err) {
+                // Ignore TinyMCE enumeration errors.
+            }
         }
     };
 
-    const syncEditorsBeforeSubmit = () => {
+    const syncEditorsBeforeSubmit = (form) => {
         const editorApi = window.tinyMCE || window.tinymce;
         if (editorApi && typeof editorApi.triggerSave === 'function') {
             try {
                 editorApi.triggerSave();
             } catch (err) {
-                // Ignore editor save warnings.
+                // Ignore TinyMCE triggerSave warnings.
             }
+        }
+        if (editorApi && typeof editorApi.get === 'function') {
+            try {
+                const editors = editorApi.get();
+                if (Array.isArray(editors)) {
+                    editors.forEach((inst) => {
+                        if (inst && !inst.removed && typeof inst.save === 'function') {
+                            try {
+                                inst.save();
+                            } catch (err) {
+                                // Ignore individual editor save warnings.
+                            }
+                        }
+                    });
+                }
+            } catch (err) {
+                // Ignore TinyMCE enumeration warnings.
+            }
+        }
+        if (form) {
+            if (typeof window.CustomEvent === 'function') {
+                try {
+                    form.dispatchEvent(new window.CustomEvent('form-submit-validation', {
+                        bubbles: true,
+                        cancelable: true,
+                    }));
+                } catch (err) {
+                    // Ignore form-submit-validation dispatch errors.
+                }
+            }
+            try {
+                form.querySelectorAll('.editor_atto_content').forEach((editable) => {
+                    if (typeof editable.dispatchEvent === 'function') {
+                        editable.dispatchEvent(new window.Event('blur', {bubbles: true}));
+                    }
+                });
+            } catch (err) {
+                // Ignore Atto blur sync warnings.
+            }
+        }
+    };
+
+    const replaceContainerChildrenFromParsed = (targetEl, sourceEl) => {
+        if (!targetEl || !sourceEl) {
+            return;
+        }
+        if (typeof targetEl.replaceChildren === 'function' && typeof document.importNode === 'function') {
+            const imported = Array.from(sourceEl.childNodes).map((node) => document.importNode(node, true));
+            targetEl.replaceChildren(...imported);
+        } else {
+            targetEl.innerHTML = sourceEl.innerHTML;
         }
     };
 
@@ -3295,13 +5086,24 @@ export const init = (config) => {
         if (!form) {
             return;
         }
+        const nonce = getDocumentScriptNonce();
         const inlineScripts = Array.from(form.querySelectorAll('script'));
         inlineScripts.forEach((oldScript) => {
+            if (!isExecutableScriptElement(oldScript)) {
+                return;
+            }
+            const scriptCode = oldScript.textContent || '';
+            if (/quizaccess_triview|\bM\.cfg\s*=|^\s*var\s+M\s*=\s*\{/i.test(scriptCode)) {
+                return;
+            }
             const replacement = document.createElement('script');
             Array.from(oldScript.attributes).forEach((attr) => {
                 replacement.setAttribute(attr.name, attr.value);
             });
-            replacement.textContent = oldScript.textContent || '';
+            if (nonce && !replacement.nonce) {
+                replacement.nonce = nonce;
+            }
+            replacement.textContent = scriptCode;
             if (oldScript.parentNode) {
                 oldScript.parentNode.replaceChild(replacement, oldScript);
             }
@@ -3325,11 +5127,52 @@ export const init = (config) => {
                     autosave.delay_timer = null;
                 }
                 autosave.dirty = false;
+                // eslint-disable-next-line camelcase
+                autosave.hidden_field_values = {};
                 if (typeof autosave.save_hidden_field_values === 'function') {
                     autosave.save_hidden_field_values();
                 }
+                if (!autosave.editor_change_handler && typeof autosave.init_tinymce === 'function') {
+                    autosave.init_tinymce(autosave.TINYMCE_DETECTION_REPEATS || 10);
+                }
             } catch (err) {
                 // Ignore autosave sync warnings.
+            }
+        }
+
+        if (
+            window.Y &&
+            typeof window.Y.all === 'function' &&
+            window.M &&
+            window.M.core_question_flags &&
+            window.M.core_question_flags.flagattributes &&
+            typeof window.M.core_question_flags.update_flag === 'function'
+        ) {
+            try {
+                window.Y.all('#responseform div.questionflag.editable').each((flagdiv) => {
+                    const checkbox = flagdiv.one('input[type=checkbox]');
+                    if (!checkbox) {
+                        return;
+                    }
+                    const input = window.Y.Node.create('<input type="hidden" class="questionflagvalue" />');
+                    input.set('id', checkbox.get('id'));
+                    input.set('name', checkbox.get('name'));
+                    input.set('value', checkbox.get('checked') ? 1 : 0);
+                    const ariaPressed = checkbox.get('checked') ? 'true' : 'false';
+                    const toggle = window.Y.Node.create(
+                        `<a tabindex="0" class="aabtn" role="button" aria-pressed="${ariaPressed}">.</a>`
+                    );
+                    window.M.core_question_flags.update_flag(input, toggle);
+                    checkbox.remove();
+                    const label = flagdiv.one('label');
+                    if (label) {
+                        label.remove();
+                    }
+                    flagdiv.append(input);
+                    flagdiv.append(toggle);
+                });
+            } catch (err) {
+                // Ignore question flag rebind warnings.
             }
         }
 
@@ -3369,6 +5212,7 @@ export const init = (config) => {
             return false;
         }
 
+        syncStylesheetsFromParsedDoc(parsedDoc, targetUrl);
         cleanupEditorsInsideForm(currentForm);
         markFormClean(currentForm);
 
@@ -3376,12 +5220,16 @@ export const init = (config) => {
         if (nextAction) {
             currentForm.setAttribute('action', nextAction);
         }
-        currentForm.innerHTML = newForm.innerHTML;
+        replaceContainerChildrenFromParsed(currentForm, newForm);
 
         const currentNav = document.getElementById('mod_quiz_navblock');
         const newNav = parsedDoc.getElementById('mod_quiz_navblock');
         if (currentNav && newNav) {
-            currentNav.innerHTML = newNav.innerHTML;
+            replaceContainerChildrenFromParsed(currentNav, newNav);
+        }
+
+        if (typeof state.refreshNoTranslate === 'function') {
+            state.refreshNoTranslate(currentForm);
         }
 
         if (parsedDoc.title) {
@@ -3393,10 +5241,14 @@ export const init = (config) => {
 
         executeFormInlineScripts(currentForm);
         rebindMoodleQuestionHooks(currentForm);
-        runParsedQuestionAmdCalls(parsedDoc);
-        if (typeof state.refreshClipboardIframes === 'function') {
-            state.refreshClipboardIframes(currentForm);
-        }
+        runParsedQuestionAndEditorScripts(parsedDoc, targetUrl, () => {
+            if (typeof state.refreshClipboardIframes === 'function') {
+                state.refreshClipboardIframes(currentForm);
+            }
+            if (typeof state.refreshNoTranslate === 'function') {
+                state.refreshNoTranslate(currentForm);
+            }
+        });
 
         let scrolled = false;
         try {
@@ -3435,6 +5287,9 @@ export const init = (config) => {
         if (typeof state.teardownClipboardGuard === 'function') {
             state.teardownClipboardGuard();
         }
+        if (typeof state.teardownTranslateGuard === 'function') {
+            state.teardownTranslateGuard();
+        }
         if (typeof state.teardownExamMediaGuard === 'function') {
             state.teardownExamMediaGuard();
         }
@@ -3471,6 +5326,7 @@ export const init = (config) => {
         if (!form) {
             return;
         }
+        syncEditorsBeforeSubmit(form);
         form.querySelectorAll('input[type="submit"], button[type="submit"]').forEach((btn) => {
             btn.disabled = false;
         });
@@ -3498,7 +5354,7 @@ export const init = (config) => {
         }
 
         state.spaNavigating = true;
-        syncEditorsBeforeSubmit();
+        syncEditorsBeforeSubmit(form);
 
         const formData = new window.FormData(form);
         if (submitter && submitter.name) {
@@ -3544,6 +5400,9 @@ export const init = (config) => {
                     btn.disabled = false;
                 });
             }
+            if (typeof state.scheduleTranslationCheck === 'function') {
+                state.scheduleTranslationCheck();
+            }
         });
     };
 
@@ -3578,6 +5437,9 @@ export const init = (config) => {
             navigateAwaySafely(document.getElementById('responseform'), targetUrl);
         }).finally(() => {
             state.spaNavigating = false;
+            if (typeof state.scheduleTranslationCheck === 'function') {
+                state.scheduleTranslationCheck();
+            }
         });
     };
 
@@ -3615,6 +5477,7 @@ export const init = (config) => {
 
             const submitter = e.submitter || document.activeElement;
             if (isFinishingAttemptSubmit(form, action, submitter)) {
+                syncEditorsBeforeSubmit(form);
                 state.leavingAttempt = true;
                 if (state.audioRecording && (Date.now() - state.audioRecordingStartedAt >= AUDIO_PARTIAL_MIN_MS)) {
                     e.preventDefault();
@@ -3704,6 +5567,9 @@ export const init = (config) => {
         focusBoxEl = rootEl.querySelector('[data-role="lock-focus-box"]');
         focusCountEl = rootEl.querySelector('[data-role="lock-focus-count"]');
         focusAckBtn = rootEl.querySelector('[data-role="lock-focus-ack-btn"]');
+        translateBoxEl = rootEl.querySelector('[data-role="lock-translate-box"]');
+        translateDetailEl = rootEl.querySelector('[data-role="lock-translate-detail"]');
+        translateReloadBtn = rootEl.querySelector('[data-role="lock-translate-reload-btn"]');
         screenBtn = rootEl.querySelector('[data-role="lock-screen-btn"]');
         webcamBtn = rootEl.querySelector('[data-role="lock-webcam-btn"]');
         audioBtn = rootEl.querySelector('[data-role="lock-audio-btn"]');
@@ -3755,6 +5621,12 @@ export const init = (config) => {
                 acknowledgeFocusAlert();
             });
         }
+        if (translateReloadBtn) {
+            translateReloadBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                reloadCleanFromTranslate();
+            });
+        }
         rootEl.querySelectorAll('[data-role="lock-exit-btn"]').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 e.preventDefault();
@@ -3788,6 +5660,9 @@ export const init = (config) => {
 
     const startMonitoringChannels = () => {
         syncOverlayUI();
+        if (typeof state.evaluateTranslationNow === 'function') {
+            state.evaluateTranslationNow();
+        }
         setupSpaNavigation();
         setupFocusGuard();
         setupExamMediaGuard();
@@ -3813,6 +5688,7 @@ export const init = (config) => {
     };
 
     setupClipboardGuard();
+    setupNoTranslateGuard();
 
     // Wrap Templates.render jQuery.Deferred in Promise.resolve before chaining.
     Promise.resolve(Templates.render('quizaccess_triview/lock_overlay', tplContext)).then((html) => {
@@ -3861,6 +5737,9 @@ export const init = (config) => {
         }
         if (typeof state.teardownClipboardGuard === 'function') {
             state.teardownClipboardGuard();
+        }
+        if (typeof state.teardownTranslateGuard === 'function') {
+            state.teardownTranslateGuard();
         }
         if (typeof state.teardownExamMediaGuard === 'function') {
             state.teardownExamMediaGuard();

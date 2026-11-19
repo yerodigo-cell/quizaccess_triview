@@ -138,5 +138,25 @@ function xmldb_quizaccess_triview_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026111729, 'quizaccess', 'triview');
     }
 
+    if ($oldversion < 2026111900) {
+        $table = new xmldb_table('quizaccess_triview_cfg');
+
+        $reqnotranslatefield = new xmldb_field(
+            'reqnotranslate',
+            XMLDB_TYPE_INTEGER,
+            '1',
+            null,
+            XMLDB_NOTNULL,
+            null,
+            '1',
+            'reqclipboard'
+        );
+        if (!$dbman->field_exists($table, $reqnotranslatefield)) {
+            $dbman->add_field($table, $reqnotranslatefield);
+        }
+
+        upgrade_plugin_savepoint(true, 2026111900, 'quizaccess', 'triview');
+    }
+
     return true;
 }

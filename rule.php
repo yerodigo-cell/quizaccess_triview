@@ -209,6 +209,11 @@ class quizaccess_triview extends access_rule_base {
         $mform->setDefault('triview_reqclipboard', 1);
         $mform->hideIf('triview_reqclipboard', 'triview_enabled', 'notchecked');
 
+        $mform->addElement('advcheckbox', 'triview_reqnotranslate', get_string('reqnotranslate', 'quizaccess_triview'));
+        $mform->addHelpButton('triview_reqnotranslate', 'reqnotranslate', 'quizaccess_triview');
+        $mform->setDefault('triview_reqnotranslate', 1);
+        $mform->hideIf('triview_reqnotranslate', 'triview_enabled', 'notchecked');
+
         $mform->addElement('advcheckbox', 'triview_reqaudio', get_string('reqaudio', 'quizaccess_triview'));
         $mform->addHelpButton('triview_reqaudio', 'reqaudio', 'quizaccess_triview');
         $mform->setDefault('triview_reqaudio', 0);
@@ -320,6 +325,7 @@ class quizaccess_triview extends access_rule_base {
             'mobileusers' => $mobileusers,
             'reqfocus' => isset($quiz->triview_reqfocus) ? (!empty($quiz->triview_reqfocus) ? 1 : 0) : 1,
             'reqclipboard' => isset($quiz->triview_reqclipboard) ? (!empty($quiz->triview_reqclipboard) ? 1 : 0) : 1,
+            'reqnotranslate' => isset($quiz->triview_reqnotranslate) ? (!empty($quiz->triview_reqnotranslate) ? 1 : 0) : 1,
             'retentiondays' => isset($quiz->triview_retentiondays) ? max(0, (int) $quiz->triview_retentiondays) : 30,
             'timemodified' => $now,
         ];
@@ -397,6 +403,7 @@ class quizaccess_triview extends access_rule_base {
             'triviewcfg.mobileusers AS triview_mobileusers, ' .
             'triviewcfg.reqfocus AS triview_reqfocus, ' .
             'triviewcfg.reqclipboard AS triview_reqclipboard, ' .
+            'triviewcfg.reqnotranslate AS triview_reqnotranslate, ' .
             'triviewcfg.retentiondays AS triview_retentiondays',
             'LEFT JOIN {quizaccess_triview_cfg} triviewcfg ON triviewcfg.quizid = quiz.id',
             [],
@@ -431,6 +438,9 @@ class quizaccess_triview extends access_rule_base {
         }
         if (!isset($this->quiz->triview_reqclipboard) || !empty($this->quiz->triview_reqclipboard)) {
             $sources[] = get_string('capture_clipboard', 'quizaccess_triview');
+        }
+        if (!isset($this->quiz->triview_reqnotranslate) || !empty($this->quiz->triview_reqnotranslate)) {
+            $sources[] = get_string('capture_translate', 'quizaccess_triview');
         }
 
         if (!empty($sources)) {
@@ -538,6 +548,7 @@ class quizaccess_triview extends access_rule_base {
         $strictmonitor = !empty($this->quiz->triview_strictmonitor);
         $reqfocus = !isset($this->quiz->triview_reqfocus) || !empty($this->quiz->triview_reqfocus);
         $reqclipboard = !isset($this->quiz->triview_reqclipboard) || !empty($this->quiz->triview_reqclipboard);
+        $reqnotranslate = !isset($this->quiz->triview_reqnotranslate) || !empty($this->quiz->triview_reqnotranslate);
 
         // During a POST validation cycle, never rotate the session token that the student already paired.
         $submittedsessionid = optional_param('triview_sessionid', 0, PARAM_INT);
@@ -591,6 +602,7 @@ class quizaccess_triview extends access_rule_base {
             'strictmonitor' => $strictmonitor,
             'reqfocus' => $reqfocus,
             'reqclipboard' => $reqclipboard,
+            'reqnotranslate' => $reqnotranslate,
             'canusemobilefallback' => $canusemobilefallback,
             'isfallbackmobile' => $isfallbackmobile,
             'consentaccepted' => $consentaccepted,
@@ -628,6 +640,7 @@ class quizaccess_triview extends access_rule_base {
             'strictmonitor' => $strictmonitor,
             'reqfocus' => $reqfocus,
             'reqclipboard' => $reqclipboard,
+            'reqnotranslate' => $reqnotranslate,
             'canusemobilefallback' => $canusemobilefallback,
             'isfallbackmobile' => $isfallbackmobile,
             'consentaccepted' => $consentaccepted,
@@ -788,7 +801,7 @@ class quizaccess_triview extends access_rule_base {
      * @return void
      */
     public function setup_attempt_page($page) {
-        global $DB, $SESSION, $USER;
+        global $CFG, $DB, $SESSION, $USER;
 
         if ($page->pagetype !== 'mod-quiz-attempt') {
             return;
@@ -868,6 +881,7 @@ class quizaccess_triview extends access_rule_base {
 
         $reqfocus = !isset($this->quiz->triview_reqfocus) || !empty($this->quiz->triview_reqfocus);
         $reqclipboard = !isset($this->quiz->triview_reqclipboard) || !empty($this->quiz->triview_reqclipboard);
+        $reqnotranslate = !isset($this->quiz->triview_reqnotranslate) || !empty($this->quiz->triview_reqnotranslate);
         $canusemobilefallback = $this->can_use_mobile_fallback((int) $USER->id);
         $isfallbackmobile = !empty($session->isfallbackmobile) && $canusemobilefallback;
 
@@ -878,6 +892,17 @@ class quizaccess_triview extends access_rule_base {
         if ($reqclipboard) {
             $page->add_body_class('quizaccess-triview-noprint');
             $page->add_body_class('quizaccess-triview-noclipboard');
+        }
+        if ($reqnotranslate) {
+            $page->add_body_class('notranslate');
+            $page->add_body_class('quizaccess-triview-notranslate');
+            $existinghead = (string) ($CFG->additionalhtmlhead ?? '');
+            if (!preg_match('/<meta\b[^>]*name=["\']google["\'][^>]*notranslate/i', $existinghead)) {
+                $CFG->additionalhtmlhead = $existinghead . "\n" . html_writer::empty_tag('meta', [
+                    'name' => 'google',
+                    'content' => 'notranslate',
+                ]);
+            }
         }
 
         $audiosensitivity = (string) ($this->quiz->triview_audiosensitivity ?? 'medium');
@@ -897,6 +922,7 @@ class quizaccess_triview extends access_rule_base {
             'reqaudio' => !empty($this->quiz->triview_reqaudio),
             'reqfocus' => $reqfocus,
             'reqclipboard' => $reqclipboard,
+            'reqnotranslate' => $reqnotranslate,
             'canusemobilefallback' => $canusemobilefallback,
             'isfallbackmobile' => $isfallbackmobile,
             'audiosensitivity' => $audiosensitivity,
@@ -960,6 +986,13 @@ class quizaccess_triview extends access_rule_base {
                 'clipboardNotePrint' => get_string('incident_clipboard_print', 'quizaccess_triview'),
                 'clipboardNoteShortcut' => get_string('incident_clipboard_shortcut', 'quizaccess_triview'),
                 'clipboardNoteDrop' => get_string('incident_clipboard_drop', 'quizaccess_triview'),
+                'translateAlertTitle' => get_string('translate_alert_title', 'quizaccess_triview'),
+                'translateAlertSubtitle' => get_string('translate_alert_subtitle', 'quizaccess_triview'),
+                'translateAlertMessage' => get_string('translate_alert_message', 'quizaccess_triview'),
+                'translateAlertCount' => get_string('translate_alert_count', 'quizaccess_triview'),
+                'translateReloadBtn' => get_string('translate_reload_button', 'quizaccess_triview'),
+                'translateIncidentNote' => get_string('incident_translate_detected', 'quizaccess_triview'),
+                'translateRestoredNote' => get_string('incident_translate_restored', 'quizaccess_triview'),
             ],
         ];
         $page->requires->js_call_amd('quizaccess_triview/attempt_guard', 'init', [$guardconfig]);

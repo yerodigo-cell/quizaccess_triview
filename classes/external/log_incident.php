@@ -45,7 +45,7 @@ class log_incident extends external_api {
             'sessionid' => new external_value(PARAM_INT, 'TriView session ID.'),
             'sourcetype' => new external_value(
                 PARAM_ALPHA,
-                'Affected source: webcam, sidecam, screen, audio, focus, or clipboard.'
+                'Affected source: webcam, sidecam, screen, audio, focus, clipboard, or translate.'
             ),
             'eventtype' => new external_value(PARAM_ALPHANUMEXT, 'Incident or recovery event identifier.'),
             'notes' => new external_value(PARAM_TEXT, 'Optional diagnostic notes.', VALUE_DEFAULT, ''),
@@ -95,9 +95,9 @@ class log_incident extends external_api {
             throw new \required_capability_exception($context, 'mod/quiz:attempt', 'nopermissions', '');
         }
 
-        if (!in_array($params['sourcetype'], ['webcam', 'sidecam', 'screen', 'audio', 'focus', 'clipboard'], true)) {
+        if (!in_array($params['sourcetype'], ['webcam', 'sidecam', 'screen', 'audio', 'focus', 'clipboard', 'translate'], true)) {
             throw new \invalid_parameter_exception(
-                'Invalid sourcetype; expected webcam, sidecam, screen, audio, focus, or clipboard.'
+                'Invalid sourcetype; expected webcam, sidecam, screen, audio, focus, clipboard, or translate.'
             );
         }
 

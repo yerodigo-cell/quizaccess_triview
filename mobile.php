@@ -203,6 +203,7 @@ HTML;
     $wakelocklabel = s(get_string('mobile_wakelock_label', 'quizaccess_triview'));
     $cameraswitch = s(get_string('mobile_camera_switch', 'quizaccess_triview'));
     $dimbutton = s(get_string('mobile_dim_button', 'quizaccess_triview'));
+    $dimtitle = s(get_string('mobile_dim_title', 'quizaccess_triview'));
     $dimactivehint = s(get_string('mobile_dim_active_hint', 'quizaccess_triview'));
     $configjson = json_encode(
         $jsconfig,
@@ -338,16 +339,41 @@ HTML;
         </main>
 
         <button type="button" id="tv-dim-overlay" class="tv-dim-overlay tv-hidden">
-            <span class="tv-dim-icon" aria-hidden="true">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                    stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 3L4 6.5v5.3c0 4.6 3.4 8.7 8 9.7 4.6-1 8-5.1 8-9.7V6.5L12 3z"/>
-                    <circle cx="12" cy="11.5" r="2.3"/>
+            <span class="tv-dim-ring-outer" aria-hidden="true">
+                <span class="tv-dim-ring-inner">
+                    <svg class="tv-dim-shield-svg" width="42" height="42" viewBox="0 0 24 24" fill="none"
+                        xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                        <defs>
+                            <linearGradient id="tv-dim-shield-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+                                <stop offset="0%" stop-color="#67E8F9"/>
+                                <stop offset="100%" stop-color="#3B82F6"/>
+                            </linearGradient>
+                        </defs>
+                        <path d="M12 2.8L4 6.2v5.4c0 4.8 3.4 9 8 10 4.6-1 8-5.2 8-10V6.2L12 2.8z"
+                            stroke="url(#tv-dim-shield-grad)" stroke-width="1.8"
+                            stroke-linecap="round" stroke-linejoin="round"/>
+                        <circle cx="12" cy="11.6" r="3.1" stroke="url(#tv-dim-shield-grad)" stroke-width="1.75"/>
+                        <circle cx="12" cy="11.6" r="1.15" fill="url(#tv-dim-shield-grad)"/>
+                    </svg>
+                </span>
+            </span>
+            <span class="tv-dim-title">{$dimtitle}</span>
+            <span class="tv-dim-tap" aria-hidden="true">
+                <svg width="46" height="46" viewBox="0 0 48 48" fill="none"
+                    xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                    <path d="M11.2 12.3A10.5 10.5 0 0 1 31.8 12.3" stroke="#38BDF8" stroke-width="1.8"
+                        stroke-opacity="0.65" stroke-linecap="round"/>
+                    <path d="M15.1 13.1A6.5 6.5 0 0 1 27.9 13.1" stroke="#38BDF8" stroke-width="2"
+                        stroke-linecap="round"/>
+                    <path d="M19 33.5V14.5a2.5 2.5 0 0 1 5 0V24a2.1 2.1 0 0 1 4.2 0v1.5a2.05 2.05 0 0 1 4.1 0V27a1.95 1.95 0 0 1 3.9 0v5.5c0 5.5-3.6 9.8-9.5 9.8h-4.4c-3.8 0-6.9-2.1-8.9-5.4l-2.6-4.2a2.2 2.2 0 0 1 3.4-2.7L19 33.5Z"
+                        stroke="#F8FAFC" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M24 24v3.5M28.2 25.5v3M32.3 27v2.5" stroke="#F8FAFC" stroke-width="1.8"
+                        stroke-linecap="round"/>
                 </svg>
             </span>
-            <span class="tv-dim-text">{$dimactivehint}</span>
+            <span class="tv-dim-hint">{$dimactivehint}</span>
             <span class="tv-dim-meta">
-                <span class="tv-led" style="background: var(--tv-emerald);" aria-hidden="true"></span>
+                <span class="tv-dim-dot" aria-hidden="true"></span>
                 <span>{$lastcapture}: <span id="tv-dim-count">0</span></span>
             </span>
         </button>

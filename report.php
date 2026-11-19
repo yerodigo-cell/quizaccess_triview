@@ -34,7 +34,7 @@ $filteruserid = optional_param('userid', 0, PARAM_INT);
 $filterattemptid = optional_param('attemptid', 0, PARAM_INT);
 $filtersessionid = optional_param('sessionid', 0, PARAM_INT);
 $filtersourcetype = optional_param('sourcetype', '', PARAM_ALPHA);
-if (!in_array($filtersourcetype, ['webcam', 'screen', 'sidecam', 'audio', 'focus', 'clipboard', 'focusclipboard'], true)) {
+if (!in_array($filtersourcetype, ['webcam', 'screen', 'sidecam', 'audio', 'focus', 'clipboard', 'translate', 'focusclipboard'], true)) {
     $filtersourcetype = '';
 }
 $incidentsonly = optional_param('incidentsonly', 0, PARAM_BOOL);
@@ -53,6 +53,18 @@ require_login($course, true, $cm);
 $context = context_module::instance($cm->id);
 require_capability('quizaccess/triview:viewreport', $context);
 $canmanage = has_capability('quizaccess/triview:manage', $context);
+$quizid = (int) $quiz->id;
+
+// Clear a hidden session selection if it does not belong to this quiz or the newly chosen student filter.
+if ($filtersessionid > 0) {
+    $sessioncheckparams = ['id' => $filtersessionid, 'quizid' => $quizid];
+    if ($filteruserid > 0) {
+        $sessioncheckparams['userid'] = $filteruserid;
+    }
+    if (!$DB->record_exists('quizaccess_triview_ses', $sessioncheckparams)) {
+        $filtersessionid = 0;
+    }
+}
 
 $pageparams = ['cmid' => (int) $cm->id];
 if ($filteruserid > 0) {
@@ -83,7 +95,37 @@ $PAGE->set_title(get_string('report_title', 'quizaccess_triview') . ': ' . forma
 $PAGE->set_heading(format_string($course->fullname));
 $PAGE->set_pagelayout('report');
 
-$quizid = (int) $quiz->id;
+// Compute chronological per-quiz sequential session numbers (1..N) across the quiz scope.
+$seqwhere = ['s.quizid = :quizid'];
+$seqparams = ['quizid' => $quizid];
+if (!$showunstarted) {
+    [$seqnonorphansql, $seqnonorphanparams] = session_manager::non_orphan_session_sql('s', 'seqstpre');
+    $seqextraids = array_values(array_unique(array_filter(
+        [$filtersessionid, $deletesessionid],
+        static fn(int $id): bool => $id > 0
+    )));
+    if (!empty($seqextraids)) {
+        [$inextrasql, $inextraparams] = $DB->get_in_or_equal($seqextraids, SQL_PARAMS_NAMED, 'seqinc');
+        $seqwhere[] = "(s.id {$inextrasql} OR {$seqnonorphansql})";
+        $seqparams += $inextraparams;
+    } else {
+        $seqwhere[] = $seqnonorphansql;
+    }
+    $seqparams += $seqnonorphanparams;
+}
+$seqsessionids = $DB->get_fieldset_sql(
+    "SELECT s.id
+       FROM {quizaccess_triview_ses} s
+      WHERE " . implode(' AND ', $seqwhere) . "
+   ORDER BY s.timecreated ASC, s.id ASC",
+    $seqparams
+);
+$sessionnummap = [];
+$seqcounter = 0;
+foreach ($seqsessionids as $seqsid) {
+    $seqcounter++;
+    $sessionnummap[(int) $seqsid] = $seqcounter;
+}
 
 // Handle privileged deletion actions (session, student, or all quiz records) with CSRF + confirmation.
 if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
@@ -102,6 +144,7 @@ if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
             MUST_EXIST
         );
         $targetuser = $DB->get_record('user', ['id' => (int) $targetsession->userid], '*', MUST_EXIST);
+        $targetsessionnum = $sessionnummap[(int) $targetsession->id] ?? (int) $targetsession->id;
 
         if ($confirm && data_submitted()) {
             session_manager::delete_session((int) $targetsession->id, $context);
@@ -110,7 +153,7 @@ if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
                 unset($redirectparams['sessionid']);
             }
             \core\notification::success(
-                get_string('report_delete_session_success', 'quizaccess_triview', (int) $targetsession->id)
+                get_string('report_delete_session_success', 'quizaccess_triview', $targetsessionnum)
             );
             redirect(new moodle_url('/mod/quiz/accessrule/triview/report.php', $redirectparams));
         }
@@ -121,7 +164,7 @@ if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
             'confirm' => 1,
         ]));
         $confirmmsg = get_string('report_delete_session_confirm', 'quizaccess_triview', (object) [
-            'sessionid' => (int) $targetsession->id,
+            'sessionid' => $targetsessionnum,
             'student' => fullname($targetuser),
         ]);
     } else if ($action === 'deleteuser') {
@@ -227,15 +270,18 @@ if (!$showunstarted) {
 
 $sesrecords = $DB->get_records_sql(
     "SELECT s.*,
+            qa.attempt AS attemptnum,
             u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename,
             COUNT(c.id) AS capturescount,
             COALESCE(SUM(CASE WHEN c.incidentflag = 1 THEN 1 ELSE 0 END), 0) AS incidentscount
        FROM {quizaccess_triview_ses} s
        JOIN {user} u ON u.id = s.userid
+  LEFT JOIN {quiz_attempts} qa ON qa.id = s.attemptid
   LEFT JOIN {quizaccess_triview_cap} c ON c.sessionid = s.id
       WHERE " . implode(' AND ', $seswhere) . "
    GROUP BY s.id, s.attemptid, s.quizid, s.userid, s.tokenhash, s.tokenexpires,
             s.mobilepaired, s.isfallbackmobile, s.lastheartbeat, s.status, s.consenttime, s.timecreated, s.timemodified,
+            qa.attempt,
             u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename
    ORDER BY s.timecreated DESC, s.id DESC",
     $sesparams
@@ -311,9 +357,21 @@ foreach ($sesrecords as $srow) {
 
     $studentname = fullname($srow);
 
-    $hasattempt = !empty($srow->attemptid) && (int) $srow->attemptid > 0;
+    $dbsessionid = (int) $srow->id;
+    $sessionnum = $sessionnummap[$dbsessionid] ?? $dbsessionid;
+    $sessiontooltip = get_string('report_session_id_tooltip', 'quizaccess_triview', $dbsessionid);
+
+    $dbattemptid = !empty($srow->attemptid) ? (int) $srow->attemptid : 0;
+    $attemptnum = !empty($srow->attemptnum) ? (int) $srow->attemptnum : 0;
+    $hasattempt = ($attemptnum > 0 && $dbattemptid > 0);
     $attemptreviewurl = $hasattempt
-        ? (new moodle_url('/mod/quiz/review.php', ['attempt' => (int) $srow->attemptid]))->out(false)
+        ? (new moodle_url('/mod/quiz/review.php', ['attempt' => $dbattemptid]))->out(false)
+        : '';
+    $attemptlabel = $hasattempt
+        ? get_string('report_attempt_number', 'quizaccess_triview', $attemptnum)
+        : '—';
+    $attempttooltip = $hasattempt
+        ? get_string('report_attempt_id_tooltip', 'quizaccess_triview', $dbattemptid)
         : '';
 
     $hasconsenttime = !empty($srow->consenttime);
@@ -326,10 +384,15 @@ foreach ($sesrecords as $srow) {
     $lastheartbeatdate = $haslastheartbeat ? trim(userdate((int) $srow->lastheartbeat, '%d %b %Y')) : '';
     $lastheartbeatclock = $haslastheartbeat ? trim(userdate((int) $srow->lastheartbeat, $clockformat)) : '';
 
-    $isselected = ((int) $srow->id === $filtersessionid);
+    $isselected = ($dbsessionid === $filtersessionid);
     $sessionitem = [
-        'id' => (int) $srow->id,
-        'attemptid' => $hasattempt ? (int) $srow->attemptid : '—',
+        'id' => $dbsessionid,
+        'sessionnum' => $sessionnum,
+        'sessiontooltip' => $sessiontooltip,
+        'attemptid' => $hasattempt ? $dbattemptid : 0,
+        'attemptnum' => $attemptnum,
+        'attemptlabel' => $attemptlabel,
+        'attempttooltip' => $attempttooltip,
         'hasattempt' => $hasattempt,
         'attemptreviewurl' => $attemptreviewurl,
         'studentname' => $studentname,
@@ -429,11 +492,14 @@ if ($showtimeline) {
         $caprecords = $DB->get_records_sql(
             "SELECT c.*,
                     s.status AS sessionstatus,
+                    s.attemptid AS sessionattemptid,
+                    qa.attempt AS attemptnum,
                     u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename,
                     f.filepath, f.filename
                FROM {quizaccess_triview_cap} c
                JOIN {quizaccess_triview_ses} s ON s.id = c.sessionid
                JOIN {user} u ON u.id = c.userid
+          LEFT JOIN {quiz_attempts} qa ON qa.id = s.attemptid
           LEFT JOIN {files} f ON f.id = c.fileid
               WHERE {$capwheresql}
            ORDER BY c.timecreated ASC, c.id ASC",
@@ -449,6 +515,7 @@ if ($showtimeline) {
             'audio' => get_string('capture_audio', 'quizaccess_triview'),
             'focus' => get_string('capture_focus', 'quizaccess_triview'),
             'clipboard' => get_string('capture_clipboard', 'quizaccess_triview'),
+            'translate' => get_string('capture_translate', 'quizaccess_triview'),
         ];
 
         $timeformat = get_string('strftimedatetimeshort', 'langconfig');
@@ -476,21 +543,49 @@ if ($showtimeline) {
             $isfocus = ($cap->sourcetype === 'focus') ||
                 ((int) $cap->incidentflag === 1 && strpos($rawnotes, 'focus_lost:') === 0);
             $isclipboard = ($cap->sourcetype === 'clipboard');
-            $displaynotes = preg_replace('/^(?:focus_lost|focus_restored|clipboard_blocked):?\s*/', '', $rawnotes);
+            $istranslate = ($cap->sourcetype === 'translate');
+            $displaynotes = preg_replace(
+                '/^(?:focus_lost|focus_restored|clipboard_blocked|translate_detected|translate_restored):?\s*/',
+                '',
+                $rawnotes
+            );
             $displaynotes = trim((string) $displaynotes);
             $formattedtime = userdate((int) $cap->timecreated, $isaudio ? $audiotimeformat : $timeformat);
             $angle = $anglelabels[$cap->sourcetype] ?? s($cap->sourcetype);
 
+            $capdbsessionid = (int) $cap->sessionid;
+            $capsessionnum = $sessionnummap[$capdbsessionid] ?? $capdbsessionid;
+            $capsessiontooltip = get_string('report_session_id_tooltip', 'quizaccess_triview', $capdbsessionid);
+
+            $capdbattemptid = !empty($cap->sessionattemptid)
+                ? (int) $cap->sessionattemptid
+                : (!empty($cap->attemptid) ? (int) $cap->attemptid : 0);
+            $capattemptnum = !empty($cap->attemptnum) ? (int) $cap->attemptnum : 0;
+            $caphasattempt = ($capattemptnum > 0 && $capdbattemptid > 0);
+            $capattemptlabel = $caphasattempt
+                ? get_string('report_attempt_number', 'quizaccess_triview', $capattemptnum)
+                : '—';
+            $capattempttooltip = $caphasattempt
+                ? get_string('report_attempt_id_tooltip', 'quizaccess_triview', $capdbattemptid)
+                : '';
+
             $timeline[] = [
                 'id' => (int) $cap->id,
-                'sessionid' => (int) $cap->sessionid,
-                'attemptid' => !empty($cap->attemptid) ? (int) $cap->attemptid : '—',
+                'sessionid' => $capdbsessionid,
+                'sessionnum' => $capsessionnum,
+                'sessiontooltip' => $capsessiontooltip,
+                'attemptid' => $caphasattempt ? $capdbattemptid : 0,
+                'attemptnum' => $capattemptnum,
+                'attemptlabel' => $capattemptlabel,
+                'attempttooltip' => $capattempttooltip,
+                'hasattempt' => $caphasattempt,
                 'studentname' => fullname($cap),
                 'sourcetype' => s($cap->sourcetype),
                 'anglelabel' => $angle,
                 'isaudio' => $isaudio,
                 'isfocus' => $isfocus,
                 'isclipboard' => $isclipboard,
+                'istranslate' => $istranslate,
                 'hasaudio' => ($isaudio && $fileurl !== ''),
                 'hasimage' => (!$isaudio && $fileurl !== ''),
                 'fileurl' => $fileurl,
@@ -577,6 +672,12 @@ if ($showtimeline) {
             'incidentsonly' => 0,
             'isactive' => ($filtersourcetype === 'focusclipboard' && !$incidentsonly),
         ],
+        [
+            'label' => get_string('report_pill_translate', 'quizaccess_triview'),
+            'sourcetype' => 'translate',
+            'incidentsonly' => 0,
+            'isactive' => ($filtersourcetype === 'translate' && !$incidentsonly),
+        ],
     ];
 
     foreach ($pilldefs as $pilldef) {
@@ -618,10 +719,15 @@ if ($showtimeline && $selectedsession === null) {
     }
     $subparts = [];
     if ($filtersessionid > 0) {
-        $subparts[] = '#' . $filtersessionid;
+        $subparts[] = '#' . ($sessionnummap[$filtersessionid] ?? $filtersessionid);
     }
     if ($filterattemptid > 0) {
-        $subparts[] = get_string('filter_attempt', 'quizaccess_triview') . ' ' . $filterattemptid;
+        $filterattemptnum = (int) $DB->get_field('quiz_attempts', 'attempt', ['id' => $filterattemptid, 'quiz' => $quizid]);
+        if ($filterattemptnum > 0) {
+            $subparts[] = get_string('report_attempt_number', 'quizaccess_triview', $filterattemptnum);
+        } else {
+            $subparts[] = get_string('report_attempt_id_tooltip', 'quizaccess_triview', $filterattemptid);
+        }
     }
     if ($incidentsonly && $selectedstudentname !== '') {
         $subparts[] = get_string('filter_incidents_only', 'quizaccess_triview');
@@ -676,6 +782,11 @@ $sourcetypes = [
         'label' => get_string('capture_clipboard', 'quizaccess_triview'),
         'selected' => ($filtersourcetype === 'clipboard'),
     ],
+    [
+        'value' => 'translate',
+        'label' => get_string('capture_translate', 'quizaccess_triview'),
+        'selected' => ($filtersourcetype === 'translate'),
+    ],
 ];
 if ($filtersourcetype === 'focusclipboard') {
     $sourcetypes[] = [
@@ -696,7 +807,6 @@ $templatecontext = [
     'formaction' => (new moodle_url('/mod/quiz/accessrule/triview/report.php'))->out(false),
     'students' => $students,
     'sourcetypes' => $sourcetypes,
-    'filterattemptid' => $filterattemptid > 0 ? $filterattemptid : '',
     'filtersessionid' => $filtersessionid > 0 ? $filtersessionid : '',
     'incidentsonly' => (bool) $incidentsonly,
     'showunstarted' => (bool) $showunstarted,

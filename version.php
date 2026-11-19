@@ -25,7 +25,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'quizaccess_triview';
-$plugin->version = 2026111800;
+$plugin->version = 2026111902;
 $plugin->requires = 2023100900;
 $plugin->supported = [403, 501];
 $plugin->maturity = MATURITY_STABLE;

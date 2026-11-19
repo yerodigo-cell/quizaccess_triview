@@ -35,6 +35,7 @@
     * strictmonitor - Boolean: whether full physical monitor share is enforced
     * reqfocus - Boolean: whether focus / tab loss alerts are active
     * reqclipboard - Boolean: whether copy, paste, right-click, and printing protection is active
+    * reqnotranslate - Boolean: whether automatic browser and extension translation blocking is active
     * canusemobilefallback - Boolean: whether student is authorized for mobile contingency
     * isfallbackmobile - Boolean: whether session is already flagged as mobile contingency
     * consentaccepted - Boolean: whether consent was already accepted on session
@@ -55,6 +56,7 @@
         "strictmonitor": true,
         "reqfocus": true,
         "reqclipboard": true,
+        "reqnotranslate": true,
         "canusemobilefallback": false,
         "isfallbackmobile": false,
         "consentaccepted": false,
@@ -203,6 +205,28 @@
             <span>{{#str}}consent_clipboard_notice, quizaccess_triview{{/str}}</span>
         </div>
         {{/reqclipboard}}
+        {{#reqnotranslate}}
+        <div class="quizaccess-triview-audio-privacy" role="note">
+            <svg class="quizaccess-triview-audio-privacy-icon"
+                 width="18"
+                 height="18"
+                 viewBox="0 0 24 24"
+                 fill="none"
+                 stroke="currentColor"
+                 stroke-width="2"
+                 stroke-linecap="round"
+                 stroke-linejoin="round"
+                 aria-hidden="true">
+                <path d="M5 8l6 6"/>
+                <path d="M4 14l6-6 2-3"/>
+                <path d="M2 5h12"/>
+                <path d="M7 2h1"/>
+                <path d="M22 22l-5-10-5 10"/>
+                <path d="M14 18h6"/>
+            </svg>
+            <span>{{#str}}consent_notranslate_notice, quizaccess_triview{{/str}}</span>
+        </div>
+        {{/reqnotranslate}}
         <label class="quizaccess-triview-consent-check" for="{{rootid}}-consent-checkbox">
             <input type="checkbox"
                    id="{{rootid}}-consent-checkbox"

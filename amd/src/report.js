@@ -21,8 +21,249 @@
  * @license     http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+const THUMB_MAX_CONCURRENT = 4;
+const THUMB_RETRY_DELAYS = [500, 1200, 2500];
+const THUMB_OBSERVER_MARGIN = '300px 0px';
+
 /**
- * Initializes clickable thumbnail lightbox gallery inspection on report.php.
+ * Builds a retry URL with `?retry=N` (or `&retry=N` when the URL already has query params).
+ *
+ * @param {string} baseUrl Original pluginfile capture URL.
+ * @param {number} retryCount Retry attempt counter (0 returns baseUrl unchanged).
+ * @return {string}
+ */
+const buildRetryUrl = (baseUrl, retryCount) => {
+    if (!baseUrl || retryCount <= 0) {
+        return baseUrl;
+    }
+    const hashIdx = baseUrl.indexOf('#');
+    const withoutHash = hashIdx === -1 ? baseUrl : baseUrl.slice(0, hashIdx);
+    const hashPart = hashIdx === -1 ? '' : baseUrl.slice(hashIdx);
+    const sep = withoutHash.indexOf('?') === -1 ? '?' : '&';
+    return `${withoutHash}${sep}retry=${retryCount}${hashPart}`;
+};
+
+/**
+ * Initializes viewport-aware staggered thumbnail loading with a maximum concurrency queue
+ * and exponential auto-retry so PHP-FPM / WAF burst limits never leave broken thumbnails.
+ *
+ * @param {HTMLElement} root Report root element.
+ * @return {{retryTrigger: function(HTMLElement): void}} Controller hooks.
+ */
+const initThumbnailLoader = (root) => {
+    const thumbImgs = Array.from(root.querySelectorAll('img.quizaccess-triview-thumb-img[data-src]'));
+    if (thumbImgs.length === 0) {
+        return {
+            retryTrigger: () => {},
+        };
+    }
+
+    const queue = [];
+    const itemsByImg = new WeakMap();
+    const itemsByBtn = new WeakMap();
+    let activeCount = 0;
+    let observer = null;
+    let pumpQueue = () => {};
+
+    const dequeueNext = () => {
+        if (queue.length === 0) {
+            return null;
+        }
+        const visibleIdx = queue.findIndex((entry) => entry.isNearViewport);
+        if (visibleIdx > 0) {
+            return queue.splice(visibleIdx, 1)[0];
+        }
+        return queue.shift();
+    };
+
+    const enqueue = (item) => {
+        if (item.status === 'queued' || item.status === 'loading' || item.status === 'loaded') {
+            return;
+        }
+        if (item.retryTimer !== null) {
+            window.clearTimeout(item.retryTimer);
+            item.retryTimer = null;
+        }
+        item.status = 'queued';
+        queue.push(item);
+        pumpQueue();
+    };
+
+    const startLoad = (item) => {
+        item.status = 'loading';
+        activeCount += 1;
+
+        const targetUrl = buildRetryUrl(item.baseUrl, item.retries);
+        let settled = false;
+        let onLoad = null;
+        let onError = null;
+
+        const cleanup = () => {
+            if (onLoad) {
+                item.img.removeEventListener('load', onLoad);
+            }
+            if (onError) {
+                item.img.removeEventListener('error', onError);
+            }
+        };
+
+        onError = () => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            cleanup();
+            activeCount = Math.max(0, activeCount - 1);
+
+            // Restore the valid dark SVG placeholder immediately so a broken-image icon never renders.
+            if (item.placeholderSrc) {
+                item.img.src = item.placeholderSrc;
+            }
+
+            if (item.retries < THUMB_RETRY_DELAYS.length) {
+                const delay = THUMB_RETRY_DELAYS[item.retries];
+                item.retries += 1;
+                item.status = 'retrying';
+                item.retryTimer = window.setTimeout(() => {
+                    item.retryTimer = null;
+                    if (item.status === 'retrying') {
+                        enqueue(item);
+                    }
+                }, delay);
+            } else {
+                item.status = 'failed';
+                if (item.btn) {
+                    item.btn.classList.remove('is-loading');
+                    item.btn.classList.add('is-failed');
+                }
+                if (observer) {
+                    observer.unobserve(item.img);
+                }
+            }
+
+            pumpQueue();
+        };
+
+        onLoad = () => {
+            if (settled) {
+                return;
+            }
+            const resolvedSrc = item.img.currentSrc || item.img.getAttribute('src') || '';
+            if (resolvedSrc.indexOf('data:image/svg+xml') === 0) {
+                return;
+            }
+            if (!item.img.naturalWidth) {
+                onError();
+                return;
+            }
+            settled = true;
+            cleanup();
+            activeCount = Math.max(0, activeCount - 1);
+            item.status = 'loaded';
+            item.img.removeAttribute('data-src');
+            item.img.classList.add('is-loaded');
+            if (item.btn) {
+                item.btn.classList.remove('is-loading', 'is-failed');
+                item.btn.classList.add('is-loaded');
+                item.btn.dataset.loadedUrl = targetUrl;
+            }
+            if (observer) {
+                observer.unobserve(item.img);
+            }
+            pumpQueue();
+        };
+
+        item.img.addEventListener('load', onLoad);
+        item.img.addEventListener('error', onError);
+        item.img.src = targetUrl;
+    };
+
+    pumpQueue = () => {
+        while (activeCount < THUMB_MAX_CONCURRENT && queue.length > 0) {
+            const nextItem = dequeueNext();
+            if (!nextItem) {
+                break;
+            }
+            if (nextItem.status !== 'queued') {
+                continue;
+            }
+            startLoad(nextItem);
+        }
+    };
+
+    const items = thumbImgs.map((img) => {
+        const btn = img.closest('.quizaccess-triview-thumb-btn');
+        const item = {
+            img,
+            btn,
+            baseUrl: img.dataset.src || '',
+            placeholderSrc: img.getAttribute('src') || '',
+            status: 'idle',
+            retries: 0,
+            retryTimer: null,
+            isNearViewport: false,
+        };
+        itemsByImg.set(img, item);
+        if (btn) {
+            itemsByBtn.set(btn, item);
+        }
+        return item;
+    }).filter((item) => item.baseUrl !== '');
+
+    if (items.length === 0) {
+        return {
+            retryTrigger: () => {},
+        };
+    }
+
+    if (typeof window.IntersectionObserver === 'function') {
+        observer = new window.IntersectionObserver((entries) => {
+            entries.forEach((entry) => {
+                const item = itemsByImg.get(entry.target);
+                if (!item) {
+                    return;
+                }
+                item.isNearViewport = entry.isIntersecting;
+                if (entry.isIntersecting && item.status === 'idle') {
+                    enqueue(item);
+                }
+            });
+        }, {
+            rootMargin: THUMB_OBSERVER_MARGIN,
+            threshold: 0,
+        });
+
+        items.forEach((item) => {
+            observer.observe(item.img);
+        });
+    } else {
+        items.forEach((item) => {
+            item.isNearViewport = true;
+            enqueue(item);
+        });
+    }
+
+    return {
+        retryTrigger: (trigger) => {
+            const item = itemsByBtn.get(trigger);
+            if (!item || item.status === 'loaded' || item.status === 'loading') {
+                return;
+            }
+            if (item.status === 'failed') {
+                item.retries = 0;
+                if (item.btn) {
+                    item.btn.classList.remove('is-failed');
+                    item.btn.classList.add('is-loading');
+                }
+            }
+            item.isNearViewport = true;
+            enqueue(item);
+        },
+    };
+};
+
+/**
+ * Initializes clickable thumbnail lightbox gallery inspection and staggered thumbnail loading on report.php.
  */
 export const init = () => {
     const root = document.getElementById('quizaccess-triview-report-root');
@@ -30,6 +271,8 @@ export const init = () => {
         return;
     }
     root.dataset.triviewReportInit = '1';
+
+    const thumbLoader = initThumbnailLoader(root);
 
     const sessionsTable = root.querySelector('.quizaccess-triview-sessions-table');
     if (sessionsTable) {
@@ -150,8 +393,89 @@ export const init = () => {
     let lastFocusedEl = null;
     let touchStartX = null;
     let touchStartY = null;
+    let lightboxRetryTimer = null;
+    let lightboxLoadCleanup = null;
+    let lightboxLoadToken = 0;
 
     const isOpen = () => !lightbox.classList.contains('quizaccess-triview-hidden');
+
+    const clearLightboxLoader = () => {
+        lightboxLoadToken += 1;
+        if (lightboxRetryTimer !== null) {
+            window.clearTimeout(lightboxRetryTimer);
+            lightboxRetryTimer = null;
+        }
+        if (lightboxLoadCleanup) {
+            lightboxLoadCleanup();
+            lightboxLoadCleanup = null;
+        }
+    };
+
+    const loadLightboxImage = (trigger, baseUrl, preferredUrl) => {
+        clearLightboxLoader();
+        const token = lightboxLoadToken;
+        let retryCount = 0;
+
+        const attemptLoad = (targetUrl) => {
+            if (token !== lightboxLoadToken) {
+                return;
+            }
+            let settled = false;
+            let onLoad = null;
+            let onError = null;
+
+            const cleanup = () => {
+                if (onLoad) {
+                    imgEl.removeEventListener('load', onLoad);
+                }
+                if (onError) {
+                    imgEl.removeEventListener('error', onError);
+                }
+                if (lightboxLoadCleanup === cleanup) {
+                    lightboxLoadCleanup = null;
+                }
+            };
+
+            onError = () => {
+                if (settled || token !== lightboxLoadToken) {
+                    return;
+                }
+                settled = true;
+                cleanup();
+
+                if (retryCount < THUMB_RETRY_DELAYS.length) {
+                    const delay = THUMB_RETRY_DELAYS[retryCount];
+                    retryCount += 1;
+                    lightboxRetryTimer = window.setTimeout(() => {
+                        lightboxRetryTimer = null;
+                        if (token === lightboxLoadToken) {
+                            attemptLoad(buildRetryUrl(baseUrl, retryCount));
+                        }
+                    }, delay);
+                }
+            };
+
+            onLoad = () => {
+                if (settled || token !== lightboxLoadToken) {
+                    return;
+                }
+                if (!imgEl.naturalWidth) {
+                    onError();
+                    return;
+                }
+                settled = true;
+                cleanup();
+                trigger.dataset.loadedUrl = targetUrl;
+            };
+
+            lightboxLoadCleanup = cleanup;
+            imgEl.addEventListener('load', onLoad);
+            imgEl.addEventListener('error', onError);
+            imgEl.src = targetUrl;
+        };
+
+        attemptLoad(preferredUrl);
+    };
 
     const getVisibleTriggers = () => Array.from(
         root.querySelectorAll('[data-role="lightbox-trigger"]')
@@ -172,7 +496,11 @@ export const init = () => {
         if (idx < 0 || idx >= galleryItems.length) {
             return;
         }
-        const url = galleryItems[idx].dataset.imgUrl || '';
+        const trigger = galleryItems[idx];
+        if (trigger.dataset.loadedUrl) {
+            return;
+        }
+        const url = trigger.dataset.imgUrl || '';
         if (!url || preloadedUrls.has(url)) {
             return;
         }
@@ -195,8 +523,9 @@ export const init = () => {
             return;
         }
         const trigger = galleryItems[idx];
-        const url = trigger.dataset.imgUrl || '';
-        if (!url) {
+        const baseUrl = trigger.dataset.imgUrl || '';
+        const preferredUrl = trigger.dataset.loadedUrl || baseUrl;
+        if (!baseUrl) {
             return;
         }
 
@@ -209,8 +538,8 @@ export const init = () => {
         const notes = trigger.dataset.notes || '';
         const isIncident = trigger.dataset.isIncident === '1';
 
-        imgEl.src = url;
         imgEl.alt = angle ? `${captureAltBase} — ${angle}` : captureAltBase;
+        loadLightboxImage(trigger, baseUrl, preferredUrl);
 
         if (titleEl) {
             titleEl.textContent = `${student} — ${angle}`;
@@ -276,6 +605,7 @@ export const init = () => {
     };
 
     const closeModal = () => {
+        clearLightboxLoader();
         lightbox.classList.add('quizaccess-triview-hidden');
         imgEl.removeAttribute('src');
         galleryItems = [];
@@ -292,6 +622,7 @@ export const init = () => {
             return;
         }
 
+        thumbLoader.retryTrigger(trigger);
         lastFocusedEl = document.activeElement;
         galleryItems = getVisibleTriggers();
         let idx = galleryItems.indexOf(trigger);

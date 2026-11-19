@@ -121,6 +121,7 @@ class restore_quizaccess_triview_subplugin extends restore_mod_quiz_access_subpl
             'mobileusers' => $mobileusers,
             'reqfocus' => isset($data->reqfocus) ? (!empty($data->reqfocus) ? 1 : 0) : 1,
             'reqclipboard' => isset($data->reqclipboard) ? (!empty($data->reqclipboard) ? 1 : 0) : 1,
+            'reqnotranslate' => isset($data->reqnotranslate) ? (!empty($data->reqnotranslate) ? 1 : 0) : 1,
             'retentiondays' => isset($data->retentiondays) ? max(0, (int) $data->retentiondays) : 30,
             'timemodified' => isset($data->timemodified) ? (int) $data->timemodified : time(),
         ];

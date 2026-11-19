@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="mod/quiz/accessrule/triview/db" VERSION="20261117" COMMENT="XMLDB file for Moodle mod/quiz/accessrule/triview"
+<XMLDB PATH="mod/quiz/accessrule/triview/db" VERSION="20261119" COMMENT="XMLDB file for Moodle mod/quiz/accessrule/triview"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../../../lib/xmldb/xmldb.xsd"
 >
@@ -20,6 +20,7 @@
         <FIELD NAME="mobileusers" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON array of authorized student user IDs when mobilefallback is 1."/>
         <FIELD NAME="reqfocus" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Alert and log focus loss or tab/window switching during the attempt."/>
         <FIELD NAME="reqclipboard" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Block copy, paste, right-click, and printing during the attempt."/>
+        <FIELD NAME="reqnotranslate" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Block automatic browser translation and detect forced translation extensions during the attempt."/>
         <FIELD NAME="retentiondays" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="30" SEQUENCE="false" COMMENT="Days to retain captures before scheduled purge (0 = keep indefinitely)."/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Timestamp of last configuration update."/>
       </FIELDS>
@@ -62,7 +63,7 @@
         <FIELD NAME="sessionid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Foreign key to quizaccess_triview_ses.id."/>
         <FIELD NAME="attemptid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Linked quiz_attempts.id."/>
         <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Foreign key to user.id."/>
-        <FIELD NAME="sourcetype" TYPE="char" LENGTH="16" NOTNULL="true" SEQUENCE="false" COMMENT="Capture source: webcam, sidecam, screen, audio, focus, or clipboard."/>
+        <FIELD NAME="sourcetype" TYPE="char" LENGTH="16" NOTNULL="true" SEQUENCE="false" COMMENT="Capture source: webcam, sidecam, screen, audio, focus, clipboard, or translate."/>
         <FIELD NAME="fileid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Moodle files.id reference; null for telemetry-only incidents."/>
         <FIELD NAME="incidentflag" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 if capture or event indicates a proctoring incident."/>
         <FIELD NAME="notes" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Incident details or diagnostic metadata."/>

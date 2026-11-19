@@ -97,6 +97,10 @@ function quizaccess_triview_pluginfile($course, $cm, $context, $filearea, $args,
 
     require_capability('quizaccess/triview:viewreport', $context);
 
+    // Release the Moodle/PHP session lock immediately after auth checks so concurrent
+    // thumbnail requests never serialize behind each other waiting on session lock.
+    \core\session\manager::write_close();
+
     if (empty($args)) {
         return false;
     }
@@ -137,5 +141,8 @@ function quizaccess_triview_pluginfile($course, $cm, $context, $filearea, $args,
         return true;
     }
 
-    send_stored_file($file, 0, 0, $forcedownload, $options);
+    // Each capture filename is immutable (unique timestamp + random hash) and never edited.
+    // Cache privately for 24h so filter switches and reloads serve directly from browser cache.
+    $imageoptions = array_merge($options, ['cacheability' => 'private']);
+    send_stored_file($file, 86400, 0, $forcedownload, $imageoptions);
 }

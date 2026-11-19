@@ -183,6 +183,7 @@ class session_manager {
             $record->mobileusers = $record->mobileusers ?? null;
             $record->reqfocus = isset($record->reqfocus) ? (int) $record->reqfocus : 1;
             $record->reqclipboard = isset($record->reqclipboard) ? (int) $record->reqclipboard : 1;
+            $record->reqnotranslate = isset($record->reqnotranslate) ? (int) $record->reqnotranslate : 1;
             return $record;
         }
 
@@ -200,6 +201,7 @@ class session_manager {
             'mobileusers' => null,
             'reqfocus' => 1,
             'reqclipboard' => 1,
+            'reqnotranslate' => 1,
             'retentiondays' => 30,
             'timemodified' => 0,
         ];
@@ -1171,7 +1173,7 @@ class session_manager {
     }
 
     /**
-     * Checks whether any non-sidecam monitoring source (webcam, screen, audio, or focus) has an unresolved blocking incident.
+     * Checks whether any non-sidecam monitoring source (webcam, screen, audio, focus, or translate) has an unresolved blocking incident.
      *
      * @param int $sessionid Session ID.
      * @return bool True if at least one PC source currently has an open interruption incident.
@@ -1183,7 +1185,7 @@ class session_manager {
             return false;
         }
 
-        foreach (['webcam', 'screen', 'audio', 'focus'] as $sourcetype) {
+        foreach (['webcam', 'screen', 'audio', 'focus', 'translate'] as $sourcetype) {
             $records = $DB->get_records_select(
                 'quizaccess_triview_cap',
                 'sessionid = :sessionid AND sourcetype = :sourcetype AND (fileid IS NULL OR incidentflag = 0)',
@@ -1208,9 +1210,9 @@ class session_manager {
      * Records a telemetry incident or source-recovery event and updates session status.
      *
      * @param \stdClass $session Session record.
-     * @param string $sourcetype Source angle: webcam, sidecam, screen, audio, focus, or clipboard.
+     * @param string $sourcetype Source angle: webcam, sidecam, screen, audio, focus, clipboard, or translate.
      * @param string $eventtype Event code (e.g. webcam_stopped, audio_stopped, focus_lost, clipboard_blocked,
-     *     heartbeat_lost, source_restored).
+     *     translate_detected, translate_restored, heartbeat_lost, source_restored).
      * @param bool $incidentflag True for incident, false for recovery.
      * @param string $notes Optional extra diagnostic note.
      * @return array{capture: \stdClass, status: string} Inserted record and updated session status.
@@ -1224,7 +1226,7 @@ class session_manager {
     ): array {
         global $DB;
 
-        if (!in_array($sourcetype, ['webcam', 'sidecam', 'screen', 'audio', 'focus', 'clipboard'], true)) {
+        if (!in_array($sourcetype, ['webcam', 'sidecam', 'screen', 'audio', 'focus', 'clipboard', 'translate'], true)) {
             throw new \coding_exception('Invalid sourcetype: ' . $sourcetype);
         }
 

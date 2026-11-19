@@ -35,8 +35,11 @@
         return;
     }
     var HEARTBEAT_MS = 4000;
-    var TARGET_W = 640;
-    var TARGET_H = 480;
+    var LANDSCAPE_IDEAL_W = 1280;
+    var LANDSCAPE_IDEAL_H = 720;
+    var PORTRAIT_IDEAL_W = 640;
+    var PORTRAIT_IDEAL_H = 480;
+    var MAX_CAPTURE_EDGE = 960;
 
     var video = document.getElementById("tv-video");
     var canvas = document.getElementById("tv-canvas");
@@ -322,6 +325,25 @@
         }
     }
 
+    function isLandscapeViewport() {
+        return window.innerWidth > window.innerHeight;
+    }
+
+    function getCameraVideoConstraints() {
+        if (isLandscapeViewport()) {
+            return {
+                facingMode: {ideal: facingMode},
+                width: {ideal: LANDSCAPE_IDEAL_W},
+                height: {ideal: LANDSCAPE_IDEAL_H}
+            };
+        }
+        return {
+            facingMode: {ideal: facingMode},
+            width: {ideal: PORTRAIT_IDEAL_W},
+            height: {ideal: PORTRAIT_IDEAL_H}
+        };
+    }
+
     function startCamera() {
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
             setBanner("error", CFG.strings.errorCamera);
@@ -329,11 +351,7 @@
         }
         stopCamera();
         return navigator.mediaDevices.getUserMedia({
-            video: {
-                facingMode: {ideal: facingMode},
-                width: {ideal: TARGET_W},
-                height: {ideal: TARGET_H}
-            },
+            video: getCameraVideoConstraints(),
             audio: false
         }).then(function(mediaStream) {
             if (terminated) {
@@ -404,20 +422,22 @@
 
     function captureWebPBlob() {
         return new Promise(function(resolve, reject) {
-            var vw = video.videoWidth || TARGET_W;
-            var vh = video.videoHeight || TARGET_H;
-            if (!stream || vw === 0 || vh === 0) {
+            var vw = video.videoWidth || 0;
+            var vh = video.videoHeight || 0;
+            if (!stream || vw <= 0 || vh <= 0) {
                 reject(new Error("Camera not ready"));
                 return;
             }
-            ctx.fillStyle = "#000000";
-            ctx.fillRect(0, 0, TARGET_W, TARGET_H);
-            var scale = Math.min(TARGET_W / vw, TARGET_H / vh);
-            var dw = Math.round(vw * scale);
-            var dh = Math.round(vh * scale);
-            var dx = Math.floor((TARGET_W - dw) / 2);
-            var dy = Math.floor((TARGET_H - dh) / 2);
-            ctx.drawImage(video, dx, dy, dw, dh);
+            var maxSide = Math.max(vw, vh);
+            var scale = Math.min(1, MAX_CAPTURE_EDGE / maxSide);
+            var dw = Math.max(1, Math.round(vw * scale));
+            var dh = Math.max(1, Math.round(vh * scale));
+            if (canvas.width !== dw || canvas.height !== dh) {
+                canvas.width = dw;
+                canvas.height = dh;
+            }
+            ctx.clearRect(0, 0, dw, dh);
+            ctx.drawImage(video, 0, 0, dw, dh);
 
             canvas.toBlob(function(blob) {
                 if (blob && blob.type === "image/webp") {
@@ -595,14 +615,18 @@
         heartbeatTimer = window.setInterval(sendHeartbeat, HEARTBEAT_MS);
     }
 
+    function switchCamera() {
+        facingMode = facingMode === "environment" ? "user" : "environment";
+        return startCamera().then(function() {
+            if (!terminated && isCameraActive()) {
+                sendHeartbeat();
+            }
+        }).catch(function() {});
+    }
+
     if (switchBtn) {
         switchBtn.addEventListener("click", function() {
-            facingMode = facingMode === "environment" ? "user" : "environment";
-            startCamera().then(function() {
-                if (!terminated && isCameraActive()) {
-                    sendHeartbeat();
-                }
-            }).catch(function() {});
+            switchCamera();
         });
     }
 

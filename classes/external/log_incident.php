@@ -101,36 +101,49 @@ class log_incident extends external_api {
             );
         }
 
+        $eventtype = (string) $params['eventtype'];
+        if (
+            !isset(session_manager::ALLOWED_INCIDENT_EVENTS[$eventtype]) ||
+            !in_array($params['sourcetype'], session_manager::ALLOWED_INCIDENT_EVENTS[$eventtype]['sources'], true)
+        ) {
+            throw new \invalid_parameter_exception('Invalid eventtype for sourcetype.');
+        }
+
+        $cfg = session_manager::get_quiz_config((int) $cm->instance);
+        if (empty($cfg->enabled)) {
+            throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
+        }
+
         $session = $DB->get_record('quizaccess_triview_ses', [
             'id' => (int) $params['sessionid'],
             'quizid' => (int) $cm->instance,
             'userid' => (int) $USER->id,
         ]);
 
-        if (!$session || session_manager::is_session_expired($session)) {
+        if (
+            !$session ||
+            session_manager::is_session_expired($session) ||
+            !in_array($session->status, [session_manager::STATUS_ACTIVE, session_manager::STATUS_PAUSED], true) ||
+            (int) $session->consenttime <= 0 ||
+            empty($session->attemptid)
+        ) {
             throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
         }
 
-        if ((int) $params['attemptid'] > 0 && empty($session->attemptid)) {
-            $attempt = $DB->get_record('quiz_attempts', [
-                'id' => (int) $params['attemptid'],
-                'quiz' => (int) $cm->instance,
-                'userid' => (int) $USER->id,
-            ]);
-            if ($attempt) {
-                $session->attemptid = (int) $attempt->id;
-                $DB->update_record('quizaccess_triview_ses', (object) [
-                    'id' => (int) $session->id,
-                    'attemptid' => (int) $attempt->id,
-                    'timemodified' => time(),
-                ]);
-            }
+        if ((int) $params['attemptid'] > 0 && (int) $params['attemptid'] !== (int) $session->attemptid) {
+            throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
         }
+
+        $now = time();
+        if (!session_manager::sync_session_with_attempt($session, $now)) {
+            throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
+        }
+        session_manager::touch_pc_presence($session, session_manager::PC_HEARTBEAT_TIMEOUT_SECONDS, false, $now);
 
         $result = session_manager::record_incident(
             $session,
             $params['sourcetype'],
-            $params['eventtype'],
+            $eventtype,
             (bool) $params['incidentflag'],
             (string) $params['notes']
         );

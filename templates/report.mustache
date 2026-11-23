@@ -27,6 +27,7 @@
         "cmid": 42,
         "quizname": "Midterm Exam",
         "canmanage": true,
+        "candeleteall": true,
         "backurl": "/mod/quiz/view.php?id=42",
         "reseturl": "/mod/quiz/accessrule/triview/report.php?cmid=42",
         "closetimelineurl": "/mod/quiz/accessrule/triview/report.php?cmid=42",
@@ -54,6 +55,9 @@
         "totalcaptures": 3,
         "totalincidents": 1,
         "hassessions": true,
+        "hassessionspagination": false,
+        "sessionspaginationsummary": "",
+        "sessionspaginationbar": "",
         "sessions": [
             {
                 "id": 10,
@@ -69,6 +73,7 @@
                 "statusbadge": "ok",
                 "statuslabel": "Finished",
                 "isfallbackmobile": false,
+                "hasmissingevidence": false,
                 "hasconsenttime": true,
                 "consenttime": "18 Nov 2026 10:00",
                 "consenttimedate": "18 Nov 2026",
@@ -103,6 +108,7 @@
             "statusbadge": "ok",
             "statuslabel": "Finished",
             "isfallbackmobile": false,
+            "hasmissingevidence": false,
             "capturescount": 3,
             "hasincidents": true,
             "incidentscount": 1
@@ -207,9 +213,9 @@
             <p class="text-muted mb-0">{{quizname}}</p>
         </div>
         <div class="quizaccess-triview-actions">
-            {{#canmanage}}
+            {{#candeleteall}}
             <a href="{{deleteallurl}}" class="btn btn-danger">{{#str}}report_delete_all, quizaccess_triview{{/str}}</a>
-            {{/canmanage}}
+            {{/candeleteall}}
             <a href="{{backurl}}" class="btn btn-secondary">{{#str}}report_back_to_quiz, quizaccess_triview{{/str}}</a>
         </div>
     </div>
@@ -314,7 +320,6 @@
                                target="_blank"
                                rel="noopener noreferrer"
                                class="triview-attempt-pill"
-                               onclick="event.stopPropagation();"
                                title="{{attempttooltip}}">{{attemptlabel}}</a>
                             {{/hasattempt}}
                             {{^hasattempt}}
@@ -333,6 +338,12 @@
                                     <span>{{#str}}report_mobilefallback_badge, quizaccess_triview{{/str}}</span>
                                 </span>
                                 {{/isfallbackmobile}}
+                                {{#hasmissingevidence}}
+                                <span class="quizaccess-triview-badge quizaccess-triview-badge--warning"
+                                      title="{{#str}}report_missing_evidence_tooltip, quizaccess_triview{{/str}}">
+                                    {{#str}}report_missing_evidence_badge, quizaccess_triview{{/str}}
+                                </span>
+                                {{/hasmissingevidence}}
                             </div>
                         </td>
                         <td>
@@ -419,6 +430,12 @@
             </table>
         </div>
     </div>
+    {{#hassessionspagination}}
+    <div class="quizaccess-triview-pagination">
+        <span class="quizaccess-triview-pagination-summary">{{sessionspaginationsummary}}</span>
+        <div class="quizaccess-triview-pagination-bar">{{{sessionspaginationbar}}}</div>
+    </div>
+    {{/hassessionspagination}}
     {{/hassessions}}
     {{^hassessions}}
     <div class="alert alert-info">{{#str}}no_sessions_found, quizaccess_triview{{/str}}</div>
@@ -472,6 +489,12 @@
                         <span>{{#str}}report_mobilefallback_badge, quizaccess_triview{{/str}}</span>
                     </span>
                     {{/isfallbackmobile}}
+                    {{#hasmissingevidence}}
+                    <span class="quizaccess-triview-badge quizaccess-triview-badge--warning"
+                          title="{{#str}}report_missing_evidence_tooltip, quizaccess_triview{{/str}}">
+                        {{#str}}report_missing_evidence_badge, quizaccess_triview{{/str}}
+                    </span>
+                    {{/hasmissingevidence}}
                     <span class="quizaccess-triview-context-stat">
                         {{#str}}capturescount, quizaccess_triview{{/str}}: <strong>{{capturescount}}</strong>
                     </span>

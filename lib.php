@@ -97,10 +97,6 @@ function quizaccess_triview_pluginfile($course, $cm, $context, $filearea, $args,
 
     require_capability('quizaccess/triview:viewreport', $context);
 
-    // Release the Moodle/PHP session lock immediately after auth checks so concurrent
-    // thumbnail requests never serialize behind each other waiting on session lock.
-    \core\session\manager::write_close();
-
     if (empty($args)) {
         return false;
     }
@@ -111,6 +107,19 @@ function quizaccess_triview_pluginfile($course, $cm, $context, $filearea, $args,
         return false;
     }
 
+    $session = \quizaccess_triview\local\session_manager::get_session_by_id($itemid);
+    if (
+        !$session ||
+        (int) $session->quizid !== (int) $cm->instance ||
+        !\quizaccess_triview\local\session_manager::can_viewer_access_user($course, $cm, $context, (int) $session->userid)
+    ) {
+        return false;
+    }
+
+    // Release the Moodle/PHP session lock after auth and group checks so concurrent
+    // thumbnail requests never serialize behind each other waiting on session lock.
+    \core\session\manager::write_close();
+
     $filepath = empty($args) ? '/' : '/' . implode('/', $args) . '/';
 
     $fs = get_file_storage();
@@ -118,6 +127,9 @@ function quizaccess_triview_pluginfile($course, $cm, $context, $filearea, $args,
     if (!$file || $file->is_directory()) {
         return false;
     }
+
+    header('X-Content-Type-Options: nosniff');
+    header("Content-Security-Policy: default-src 'none'; media-src 'self'; img-src 'self'; style-src 'unsafe-inline'; sandbox");
 
     // Audio clips (.webm / .m4a / .ogg) need private cacheability and explicit audio MIME types so Safari and Chrome
     // honor HTTP Range requests for seeking on the HTML5 audio player scrubber.

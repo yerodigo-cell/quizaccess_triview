@@ -27,7 +27,10 @@ import * as TemplatesNs from 'core/templates';
 const Ajax = (typeof AjaxNs.call === 'function') ? AjaxNs : (AjaxNs.default || AjaxNs);
 const Templates = (typeof TemplatesNs.render === 'function') ? TemplatesNs : (TemplatesNs.default || TemplatesNs);
 
+let guardInitialized = false;
+
 const SIDECAM_POLL_MS = 2000;
+const PC_PRESENCE_POLL_MS = 10000;
 const SIDECAM_TOLERANCE_SEC = 16;
 const FIRST_CAPTURE_DELAY_MS = 1500;
 const WEBP_QUALITY = 0.6;
@@ -59,6 +62,11 @@ const CLIPBOARD_TOAST_MS = 3000;
 const CLIPBOARD_COOLDOWN_MS = 20000;
 const CLIPBOARD_MINOR_THRESHOLD = 3;
 const CLIPBOARD_DEDUPE_MS = 180;
+const SCREENSHOT_DEDUPE_MS = 400;
+const MODIFIER_VEIL_RELEASE_MS = 160;
+const MODIFIER_PROMPT_DELAY_MS = 350;
+const PRIVACY_VEIL_MIN_LOCK_MS = 350;
+const WATERMARK_REFRESH_MS = 60000;
 const TRANSLATE_DEBOUNCE_MS = 400;
 const TRANSLATE_COOLDOWN_MS = 30000;
 const TRANSLATE_RECHECK_MS = 2000;
@@ -637,6 +645,50 @@ const SPA_EXTERNAL_WIDGET_PATH_MARKERS = [
     '/filter/',
     '/media/player/',
 ];
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Validates that a URL is same-origin HTTP(S) and optionally matches a Moodle path under wwwroot.
+ *
+ * @param {string} rawUrl Candidate URL or relative path.
+ * @param {string} expectedPathSuffix Optional Moodle path suffix (prefix match if ending in '/').
+ * @return {boolean}
+ */
+const isSafeSameOriginUrl = (rawUrl, expectedPathSuffix = '') => {
+    if (!rawUrl || typeof rawUrl !== 'string') {
+        return false;
+    }
+    let parsed = null;
+    try {
+        parsed = new window.URL(rawUrl, window.location.href);
+    } catch (err) {
+        return false;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return false;
+    }
+    if (parsed.origin !== window.location.origin) {
+        return false;
+    }
+    if (!expectedPathSuffix) {
+        return true;
+    }
+    let basePath = '';
+    const wwwroot = (window.M && window.M.cfg && window.M.cfg.wwwroot) ? String(window.M.cfg.wwwroot) : '';
+    if (wwwroot) {
+        try {
+            const baseParsed = new window.URL(wwwroot, window.location.href);
+            basePath = baseParsed.pathname.replace(/\/+$/, '');
+        } catch (err) {
+            basePath = '';
+        }
+    }
+    const expectedPath = `${basePath}${expectedPathSuffix}`;
+    if (expectedPathSuffix.endsWith('/')) {
+        return parsed.pathname.indexOf(expectedPath) === 0;
+    }
+    return parsed.pathname === expectedPath;
+};
 
 /**
  * Strips Moodle CDATA comment wrappers from an inline script body.
@@ -1275,7 +1327,10 @@ const syncStylesheetsFromParsedDoc = (parsedDoc, baseUrl) => {
         } catch (err) {
             return;
         }
-        if (resolvedUrl.protocol !== 'http:' && resolvedUrl.protocol !== 'https:') {
+        if (
+            (resolvedUrl.protocol !== 'http:' && resolvedUrl.protocol !== 'https:') ||
+            resolvedUrl.origin !== window.location.origin
+        ) {
             return;
         }
         if (existingHrefs.has(resolvedUrl.href)) {
@@ -1399,14 +1454,24 @@ const mergeParsedMoodleStringsAndYuiModules = (parsedDoc) => {
                 if (parsedStr && typeof parsedStr === 'object') {
                     window.M.str = window.M.str || {};
                     Object.keys(parsedStr).forEach((component) => {
+                        if (FORBIDDEN_OBJECT_KEYS.has(component)) {
+                            return;
+                        }
                         const compStrings = parsedStr[component];
                         if (!compStrings || typeof compStrings !== 'object') {
                             return;
                         }
-                        if (!window.M.str[component] || typeof window.M.str[component] !== 'object') {
+                        if (
+                            !Object.prototype.hasOwnProperty.call(window.M.str, component) ||
+                            !window.M.str[component] ||
+                            typeof window.M.str[component] !== 'object'
+                        ) {
                             window.M.str[component] = {};
                         }
                         Object.keys(compStrings).forEach((key) => {
+                            if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+                                return;
+                            }
                             if (!Object.prototype.hasOwnProperty.call(window.M.str[component], key)) {
                                 window.M.str[component][key] = compStrings[key];
                             }
@@ -1423,13 +1488,58 @@ const mergeParsedMoodleStringsAndYuiModules = (parsedDoc) => {
             try {
                 const parsedModules = JSON.parse(yuiModMatch[1]);
                 if (parsedModules && typeof parsedModules === 'object') {
-                    window.M.yui.add_module(parsedModules);
+                    const safeModules = {};
+                    Object.keys(parsedModules).forEach((modKey) => {
+                        if (!FORBIDDEN_OBJECT_KEYS.has(modKey)) {
+                            safeModules[modKey] = parsedModules[modKey];
+                        }
+                    });
+                    window.M.yui.add_module(safeModules);
                 }
             } catch (err) {
                 // Ignore non-JSON M.yui.add_module blocks safely.
             }
         }
     });
+};
+
+/**
+ * Executes whitelisted AMD and YUI widget initialization snippets safely.
+ *
+ * @param {Array<{deps: string[], code: string}>} amdSnippets Extracted safe AMD blocks.
+ * @param {string[]} yuiSnippets Extracted safe YUI blocks.
+ */
+const runWhitelistedWidgetSnippets = (amdSnippets, yuiSnippets) => {
+    if (amdSnippets.length && typeof window.require === 'function') {
+        amdSnippets.forEach((entry) => {
+            const wrapped = `(function(){\ntry {\n${entry.code}\n} catch (err) {\n` +
+                'if (window.console && window.console.warn) {\n' +
+                'window.console.warn("[quizaccess_triview] SPA AMD widget init error:", err);\n' +
+                '}\n}\n})();';
+            try {
+                executeInlineScriptSafely(wrapped);
+            } catch (err) {
+                window.console.warn('[quizaccess_triview] Failed to run SPA AMD block:', err);
+            }
+        });
+    }
+
+    if (yuiSnippets.length) {
+        yuiSnippets.forEach((snippet) => {
+            const wrapped = '(function(){\n' +
+                'if (typeof window.Y === "undefined" || !window.Y || typeof window.Y.use !== "function") { return; }\n' +
+                'var Y = window.Y;\n' +
+                `try {\n${snippet}\n} catch (err) {\n` +
+                'if (window.console && window.console.warn) {\n' +
+                'window.console.warn("[quizaccess_triview] SPA YUI widget init error:", err);\n' +
+                '}\n}\n})();';
+            try {
+                executeInlineScriptSafely(wrapped);
+            } catch (err) {
+                window.console.warn('[quizaccess_triview] Failed to run SPA YUI block:', err);
+            }
+        });
+    }
 };
 
 /**
@@ -1483,37 +1593,7 @@ const runParsedQuestionAndEditorScripts = (parsedDoc, baseUrl, onAfterInit = nul
     });
 
     const executeExtractedWidgets = () => {
-        if (amdSnippets.length && typeof window.require === 'function') {
-            amdSnippets.forEach((entry) => {
-                const wrapped = `(function(){\ntry {\n${entry.code}\n} catch (err) {\n` +
-                    'if (window.console && window.console.warn) {\n' +
-                    'window.console.warn("[quizaccess_triview] SPA AMD widget init error:", err);\n' +
-                    '}\n}\n})();';
-                try {
-                    executeInlineScriptSafely(wrapped);
-                } catch (err) {
-                    window.console.warn('[quizaccess_triview] Failed to run SPA AMD block:', err);
-                }
-            });
-        }
-
-        if (yuiSnippets.length) {
-            yuiSnippets.forEach((snippet) => {
-                const wrapped = '(function(){\n' +
-                    'if (typeof window.Y === "undefined" || !window.Y || typeof window.Y.use !== "function") { return; }\n' +
-                    'var Y = window.Y;\n' +
-                    `try {\n${snippet}\n} catch (err) {\n` +
-                    'if (window.console && window.console.warn) {\n' +
-                    'window.console.warn("[quizaccess_triview] SPA YUI widget init error:", err);\n' +
-                    '}\n}\n})();';
-                try {
-                    executeInlineScriptSafely(wrapped);
-                } catch (err) {
-                    window.console.warn('[quizaccess_triview] Failed to run SPA YUI block:', err);
-                }
-            });
-        }
-
+        runWhitelistedWidgetSnippets(amdSnippets, yuiSnippets);
         if (typeof onAfterInit === 'function') {
             onAfterInit();
         }
@@ -1781,6 +1861,8 @@ const parseGuardConfig = (config) => {
     const reqAudio = Boolean(config.reqaudio);
     const reqFocus = config.reqfocus !== undefined ? Boolean(config.reqfocus) : true;
     const reqClipboard = config.reqclipboard !== undefined ? Boolean(config.reqclipboard) : true;
+    const reqAntiScreenshot = config.reqantiscreenshot !== undefined ? Boolean(config.reqantiscreenshot) : true;
+    const reqWatermark = config.reqwatermark !== undefined ? Boolean(config.reqwatermark) : true;
     const reqNoTranslate = config.reqnotranslate !== undefined ? Boolean(config.reqnotranslate) : true;
     const canUseMobileFallback = Boolean(config.canusemobilefallback);
     const isMobileDevice = isMobileOrTabletDevice();
@@ -1792,6 +1874,13 @@ const parseGuardConfig = (config) => {
         ? config.audiosensitivity
         : 'medium';
     const strings = config.strings || {};
+    const rawWatermark = (config.watermark && typeof config.watermark === 'object') ? config.watermark : {};
+    const watermark = {
+        fullname: String(rawWatermark.fullname || '').trim(),
+        username: String(rawWatermark.username || '').trim(),
+        userid: Number(rawWatermark.userid) || 0,
+        attemptid: Number(rawWatermark.attemptid) || (Number(config.attemptid) || 0),
+    };
     const initialSidecamOk = !reqSidecam || Boolean(config.sidecampaired);
     const initialLockReason = resolveInitialLockReason(reqScreenEffective, initialSidecamOk, strings);
 
@@ -1805,6 +1894,8 @@ const parseGuardConfig = (config) => {
         reqAudio,
         reqFocus,
         reqClipboard,
+        reqAntiScreenshot,
+        reqWatermark,
         reqNoTranslate,
         canUseMobileFallback,
         isMobileDevice,
@@ -1813,6 +1904,7 @@ const parseGuardConfig = (config) => {
         audioSensitivity,
         strictMonitor: Boolean(config.strictmonitor),
         shotInterval: Math.max(10, Number(config.shotinterval) || 30),
+        watermark,
         strings,
         initialSidecamOk,
         initialLockReason,
@@ -1929,16 +2021,78 @@ const buildLockOverlayContext = (cfg, state) => {
 };
 
 /**
+ * Builds a HiDPI transparent diagonal PNG tile carrying student identity and live timestamp.
+ *
+ * @param {{fullname: string, username: string, userid: number, attemptid: number}} watermark Student watermark info.
+ * @param {Date} nowDate Current timestamp to embed in the tile.
+ * @return {string} PNG data URI, or empty string if canvas is unavailable.
+ */
+const buildWatermarkTileDataUrl = (watermark, nowDate) => {
+    try {
+        const canvas = document.createElement('canvas');
+        if (!canvas || typeof canvas.getContext !== 'function') {
+            return '';
+        }
+        const tileW = 360;
+        const tileH = 210;
+        const dpr = Math.min(2, Math.max(1, Number(window.devicePixelRatio) || 1));
+        canvas.width = tileW * dpr;
+        canvas.height = tileH * dpr;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+            return '';
+        }
+
+        const pad2 = (n) => String(n).padStart(2, '0');
+        const d = nowDate instanceof Date ? nowDate : new Date();
+        const ts = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
+            `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+        const identity = [watermark.fullname, watermark.username].filter(Boolean).join(' \u00b7 ').slice(0, 48);
+        const line1 = identity || 'TriView Proctor';
+        const metaParts = [
+            watermark.userid > 0 ? `UID ${watermark.userid}` : '',
+            watermark.attemptid > 0 ? `#${watermark.attemptid}` : '',
+            ts,
+        ].filter(Boolean);
+        const line2 = metaParts.join(' \u00b7 ');
+
+        ctx.scale(dpr, dpr);
+        ctx.translate(tileW / 2, tileH / 2);
+        ctx.rotate((-26 * Math.PI) / 180);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.13)';
+        ctx.lineJoin = 'round';
+
+        ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.lineWidth = 2;
+        ctx.strokeText(line1, 0, -10);
+        ctx.fillText(line1, 0, -10);
+
+        if (line2) {
+            ctx.font = '500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.lineWidth = 1.75;
+            ctx.strokeText(line2, 0, 10);
+            ctx.fillText(line2, 0, 10);
+        }
+
+        return canvas.toDataURL('image/png');
+    } catch (err) {
+        return '';
+    }
+};
+
+/**
  * Initializes live proctoring guard on mod-quiz-attempt.
  *
  * @param {Object} config Server-provided configuration object.
  */
 export const init = (config) => {
-    if (window.__triviewGuardInitialized || window.__triviewAttemptGuardInitialized) {
+    if (guardInitialized) {
         return;
     }
-    window.__triviewGuardInitialized = true;
-    window.__triviewAttemptGuardInitialized = true;
+    guardInitialized = true;
 
     const cfg = parseGuardConfig(config);
     const {
@@ -1950,6 +2104,8 @@ export const init = (config) => {
         reqAudio,
         reqFocus,
         reqClipboard,
+        reqAntiScreenshot,
+        reqWatermark,
         reqNoTranslate,
         canUseMobileFallback,
         isMobileDevice,
@@ -1957,6 +2113,7 @@ export const init = (config) => {
         audioSensitivity,
         strictMonitor,
         shotInterval,
+        watermark,
         strings,
         initialSidecamOk,
     } = cfg;
@@ -2009,6 +2166,11 @@ export const init = (config) => {
         clipboardLastKind: '',
         clipboardToastTimer: null,
         clipboardToastHideTimer: null,
+        modifierVeilReleaseTimer: null,
+        modifierPromptTimer: null,
+        modifierSawCompanionKey: false,
+        privacyVeilLocked: false,
+        privacyVeilMinUntil: 0,
         translateAlertOpen: false,
         translateDetectedDetail: '',
         translateCount: initialTranslateCount,
@@ -2023,6 +2185,7 @@ export const init = (config) => {
         teardownFocusGuard: null,
         teardownSplitScreenGuard: null,
         teardownClipboardGuard: null,
+        teardownWatermarkGuard: null,
         teardownTranslateGuard: null,
         teardownExamMediaGuard: null,
         bindFocusIframe: null,
@@ -2064,8 +2227,12 @@ export const init = (config) => {
         screenTimer: null,
         sidecamTimer: null,
         sidecamPollInFlight: false,
+        presenceTimer: null,
+        presencePollInFlight: false,
+        sidecamInitialized: initialSidecamOk,
         sidecamQrLoaded: false,
         sidecamQrLoading: false,
+        leaveSignalSent: false,
         camPreviewMinimized: initialCamMinimized,
         destroyed: false,
     };
@@ -2076,7 +2243,8 @@ export const init = (config) => {
         audioStream: null,
     };
 
-    if (reqScreenEffective) {
+    const showInitialLock = reqScreenEffective || !initialSidecamOk;
+    if (showInitialLock) {
         document.body.classList.add('quizaccess-triview-locked');
     } else {
         document.body.classList.remove('quizaccess-triview-locked');
@@ -2084,7 +2252,7 @@ export const init = (config) => {
 
     // Immediate lightweight shield while Mustache template renders asynchronously so questions never flash.
     let preLockShield = null;
-    if (reqScreenEffective) {
+    if (showInitialLock) {
         preLockShield = document.createElement('div');
         preLockShield.id = 'quizaccess-triview-prelock';
         preLockShield.className = 'quizaccess-triview-lock-overlay';
@@ -2092,7 +2260,9 @@ export const init = (config) => {
         card.className = 'quizaccess-triview-lock-card';
         const heading = document.createElement('h2');
         heading.className = 'quizaccess-triview-lock-title';
-        heading.textContent = strings.screenTitle || strings.lockTitle || 'Entire screen sharing required';
+        heading.textContent = reqScreenEffective
+            ? (strings.screenTitle || strings.lockTitle || 'Entire screen sharing required')
+            : (strings.lockTitle || 'Exam Paused');
         const msg = document.createElement('p');
         msg.className = 'quizaccess-triview-lock-message';
         msg.textContent = state.lockReason;
@@ -2131,6 +2301,7 @@ export const init = (config) => {
     let hudMicBars = [];
     let clipboardToastEl = null;
     let clipboardToastTextEl = null;
+    let veilPromptEl = null;
 
     const resumeAudioContext = () => {
         const ctx = state.audioContext;
@@ -2401,8 +2572,16 @@ export const init = (config) => {
         }
     };
 
+    const setFocusPrivacyBlur = (active) => {
+        if (!document.body) {
+            return;
+        }
+        document.body.classList.toggle('quizaccess-triview-focus-blurred', Boolean(active));
+    };
+
     const acquireMediaPicker = () => {
         state.mediaPickerCount += 1;
+        setFocusPrivacyBlur(false);
         if (state.focusBlurTimer !== null) {
             window.clearTimeout(state.focusBlurTimer);
             state.focusBlurTimer = null;
@@ -2418,8 +2597,7 @@ export const init = (config) => {
         }
     };
 
-    const isFocusGuardArmed = () => (
-        reqFocus &&
+    const isFocusMonitoringReady = () => (
         !state.destroyed &&
         !state.leavingAttempt &&
         state.mediaPickerCount === 0 &&
@@ -2427,6 +2605,10 @@ export const init = (config) => {
         (!reqWebcam || state.webcamInitialized) &&
         (!reqScreenEffective || state.screenInitialized)
     );
+
+    const isFocusGuardArmed = () => reqFocus && isFocusMonitoringReady();
+
+    const isInstantBlurArmed = () => reqAntiScreenshot && isFocusMonitoringReady();
 
     let syncOverlayUI = null;
 
@@ -2505,6 +2687,7 @@ export const init = (config) => {
         state.focusAlertOpen = false;
         state.focusCurrentlyAway = false;
         state.focusLostAt = 0;
+        setFocusPrivacyBlur(false);
 
         const restoredTemplate = strings.focusRestoredNote ||
             'Student returned to exam window after {seconds} s (total exits: {count}).';
@@ -2948,13 +3131,26 @@ export const init = (config) => {
     };
 
     const setupFocusGuard = () => {
-        if (!reqFocus || typeof state.teardownFocusGuard === 'function') {
+        if ((!reqFocus && !reqAntiScreenshot) || typeof state.teardownFocusGuard === 'function') {
             return;
         }
 
         const hasExamWindowFocus = () => (
             typeof document.hasFocus === 'function' ? Boolean(document.hasFocus()) : true
         );
+
+        const applyInstantFocusBlur = () => {
+            if (!isInstantBlurArmed() || state.focusAlertOpen) {
+                return;
+            }
+            const windowHasFocus = hasExamWindowFocus();
+            if (!document.hidden && isExamEmbeddedIframe(document.activeElement) && windowHasFocus) {
+                return;
+            }
+            if (document.hidden || !windowHasFocus || !isExamEmbeddedIframe(document.activeElement)) {
+                setFocusPrivacyBlur(true);
+            }
+        };
 
         const scheduleFocusBlurCheck = () => {
             if (!isFocusGuardArmed() || state.focusAlertOpen || state.focusCurrentlyAway) {
@@ -2980,6 +3176,7 @@ export const init = (config) => {
 
         const onVisibilityChange = () => {
             if (document.hidden) {
+                applyInstantFocusBlur();
                 if (state.focusBlurTimer !== null) {
                     window.clearTimeout(state.focusBlurTimer);
                     state.focusBlurTimer = null;
@@ -2989,6 +3186,9 @@ export const init = (config) => {
                 }
             } else {
                 state.focusCurrentlyAway = false;
+                if (!state.focusAlertOpen && hasExamWindowFocus()) {
+                    setFocusPrivacyBlur(false);
+                }
             }
         };
 
@@ -2998,9 +3198,23 @@ export const init = (config) => {
                 state.focusBlurTimer = null;
             }
             state.focusCurrentlyAway = false;
+            if (!state.focusAlertOpen) {
+                setFocusPrivacyBlur(false);
+            }
         };
 
-        const iframeFocusBinder = createFocusIframeBinder(scheduleFocusBlurCheck, onWindowFocus);
+        const onIframeBlur = () => {
+            applyInstantFocusBlur();
+            scheduleFocusBlurCheck();
+        };
+
+        const onPointerRestore = () => {
+            if (!state.focusAlertOpen && hasExamWindowFocus()) {
+                setFocusPrivacyBlur(false);
+            }
+        };
+
+        const iframeFocusBinder = createFocusIframeBinder(onIframeBlur, onWindowFocus);
         state.bindFocusIframe = iframeFocusBinder.bindIframe;
         state.refreshFocusIframes = iframeFocusBinder.refresh;
 
@@ -3009,21 +3223,25 @@ export const init = (config) => {
             if (isExamEmbeddedIframe(activeEl)) {
                 iframeFocusBinder.bindIframe(activeEl, false);
             }
+            applyInstantFocusBlur();
             scheduleFocusBlurCheck();
         };
 
         document.addEventListener('visibilitychange', onVisibilityChange);
+        document.addEventListener('pointerdown', onPointerRestore, true);
         window.addEventListener('blur', onWindowBlur);
         window.addEventListener('focus', onWindowFocus);
         setupMobileSplitScreenGuard();
 
         state.teardownFocusGuard = () => {
             document.removeEventListener('visibilitychange', onVisibilityChange);
+            document.removeEventListener('pointerdown', onPointerRestore, true);
             window.removeEventListener('blur', onWindowBlur);
             window.removeEventListener('focus', onWindowFocus);
             iframeFocusBinder.teardown();
             state.bindFocusIframe = null;
             state.refreshFocusIframes = null;
+            setFocusPrivacyBlur(false);
             if (typeof state.teardownSplitScreenGuard === 'function') {
                 state.teardownSplitScreenGuard();
                 state.teardownSplitScreenGuard = null;
@@ -3071,7 +3289,7 @@ export const init = (config) => {
         return clipboardToastEl;
     };
 
-    const showClipboardToast = () => {
+    const showClipboardToast = (customMessage = '') => {
         if (state.destroyed || state.leavingAttempt) {
             return;
         }
@@ -3079,7 +3297,9 @@ export const init = (config) => {
         if (!toast) {
             return;
         }
-        const msg = strings.clipboardToast || 'Copy, paste, right-click, and printing are disabled by TriView Proctor.';
+        const defaultMsg = strings.clipboardToast ||
+            'Copy, paste, right-click, and printing are disabled by TriView Proctor.';
+        const msg = customMessage || defaultMsg;
         const textNode = clipboardToastTextEl || toast.querySelector('[data-role="clipboard-toast-text"]');
         if (textNode) {
             textNode.textContent = msg;
@@ -3106,12 +3326,162 @@ export const init = (config) => {
         }, CLIPBOARD_TOAST_MS);
     };
 
+    const ensureVeilPromptEl = () => {
+        if (veilPromptEl && document.body && document.body.contains(veilPromptEl)) {
+            return veilPromptEl;
+        }
+        const existing = document.getElementById('quizaccess-triview-veil-prompt');
+        if (existing) {
+            veilPromptEl = existing;
+            return veilPromptEl;
+        }
+        if (!document.body) {
+            return null;
+        }
+        const promptEl = document.createElement('div');
+        promptEl.id = 'quizaccess-triview-veil-prompt';
+        promptEl.className = 'quizaccess-triview-veil-prompt quizaccess-triview-hidden';
+        promptEl.setAttribute('data-role', 'privacy-veil-prompt');
+        promptEl.setAttribute('role', 'status');
+        promptEl.setAttribute('aria-live', 'polite');
+        promptEl.textContent = strings.privacyVeilHint ||
+            'Protected view — click the exam or press any key to continue';
+        const onPromptInteract = (e) => {
+            if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+                dismissPrivacyVeil(true);
+            }
+        };
+        promptEl.addEventListener('pointerdown', onPromptInteract);
+        promptEl.addEventListener('click', onPromptInteract);
+        document.body.appendChild(promptEl);
+        veilPromptEl = promptEl;
+        return veilPromptEl;
+    };
+
+    const showVeilPrompt = () => {
+        if (state.modifierPromptTimer !== null) {
+            window.clearTimeout(state.modifierPromptTimer);
+            state.modifierPromptTimer = null;
+        }
+        if (state.destroyed || state.leavingAttempt) {
+            return;
+        }
+        const promptEl = ensureVeilPromptEl();
+        if (promptEl) {
+            promptEl.classList.remove('quizaccess-triview-hidden');
+        }
+    };
+
+    const hideVeilPrompt = () => {
+        if (state.modifierPromptTimer !== null) {
+            window.clearTimeout(state.modifierPromptTimer);
+            state.modifierPromptTimer = null;
+        }
+        if (veilPromptEl) {
+            veilPromptEl.classList.add('quizaccess-triview-hidden');
+        }
+    };
+
+    const dismissPrivacyVeil = (force = false) => {
+        if (!force && Date.now() < state.privacyVeilMinUntil) {
+            return;
+        }
+        if (state.modifierVeilReleaseTimer !== null) {
+            window.clearTimeout(state.modifierVeilReleaseTimer);
+            state.modifierVeilReleaseTimer = null;
+        }
+        if (state.modifierPromptTimer !== null) {
+            window.clearTimeout(state.modifierPromptTimer);
+            state.modifierPromptTimer = null;
+        }
+        state.privacyVeilLocked = false;
+        state.modifierSawCompanionKey = false;
+        state.privacyVeilMinUntil = 0;
+        if (document.body) {
+            document.body.classList.remove(
+                'quizaccess-triview-modifier-veil',
+                'quizaccess-triview-screenshot-veil'
+            );
+        }
+        hideVeilPrompt();
+    };
+
+    const scheduleModifierVeilRelease = () => {
+        if (state.privacyVeilLocked) {
+            return;
+        }
+        hideVeilPrompt();
+        if (state.modifierVeilReleaseTimer !== null) {
+            window.clearTimeout(state.modifierVeilReleaseTimer);
+        }
+        state.modifierVeilReleaseTimer = window.setTimeout(() => {
+            state.modifierVeilReleaseTimer = null;
+            if (state.privacyVeilLocked) {
+                return;
+            }
+            state.modifierSawCompanionKey = false;
+            if (document.body) {
+                document.body.classList.remove('quizaccess-triview-modifier-veil');
+            }
+        }, MODIFIER_VEIL_RELEASE_MS);
+    };
+
+    const lockPrivacyVeil = (isScreenshot = false) => {
+        if (!document.body || state.destroyed || state.leavingAttempt) {
+            return;
+        }
+        state.privacyVeilLocked = true;
+        if (state.modifierVeilReleaseTimer !== null) {
+            window.clearTimeout(state.modifierVeilReleaseTimer);
+            state.modifierVeilReleaseTimer = null;
+        }
+        if (isScreenshot) {
+            state.privacyVeilMinUntil = Date.now() + PRIVACY_VEIL_MIN_LOCK_MS;
+            document.body.classList.add('quizaccess-triview-screenshot-veil');
+        } else {
+            document.body.classList.add('quizaccess-triview-modifier-veil');
+        }
+        showVeilPrompt();
+    };
+
+    const activateModifierVeil = (isFreshModifierDown = false) => {
+        if (!document.body || state.destroyed || state.leavingAttempt) {
+            return;
+        }
+        if (state.modifierVeilReleaseTimer !== null) {
+            window.clearTimeout(state.modifierVeilReleaseTimer);
+            state.modifierVeilReleaseTimer = null;
+        }
+        if (isFreshModifierDown && !state.privacyVeilLocked) {
+            state.modifierSawCompanionKey = false;
+        }
+        document.body.classList.add('quizaccess-triview-modifier-veil');
+        if (!state.privacyVeilLocked && state.modifierPromptTimer === null) {
+            state.modifierPromptTimer = window.setTimeout(() => {
+                state.modifierPromptTimer = null;
+                if (
+                    document.body &&
+                    document.body.classList.contains('quizaccess-triview-modifier-veil') &&
+                    !state.modifierSawCompanionKey
+                ) {
+                    lockPrivacyVeil(false);
+                }
+            }, MODIFIER_PROMPT_DELAY_MS);
+        }
+    };
+
+    const triggerScreenshotVeil = () => {
+        lockPrivacyVeil(true);
+    };
+
     const handleClipboardBlocked = (actionKind) => {
-        if (!reqClipboard || state.destroyed || state.leavingAttempt) {
+        const isAllowed = actionKind === 'screenshot' ? reqAntiScreenshot : reqClipboard;
+        if (!isAllowed || state.destroyed || state.leavingAttempt) {
             return;
         }
         const now = Date.now();
-        if (state.clipboardLastKind === actionKind && (now - state.clipboardLastAt) < CLIPBOARD_DEDUPE_MS) {
+        const dedupeMs = actionKind === 'screenshot' ? SCREENSHOT_DEDUPE_MS : CLIPBOARD_DEDUPE_MS;
+        if (state.clipboardLastKind === actionKind && (now - state.clipboardLastAt) < dedupeMs) {
             return;
         }
         state.clipboardLastKind = actionKind;
@@ -3127,9 +3497,15 @@ export const init = (config) => {
             // Ignore storage quota or private mode errors.
         }
 
-        showClipboardToast();
+        if (actionKind === 'screenshot') {
+            showClipboardToast(
+                strings.screenshotToast || 'Screenshot shortcuts are monitored and logged by TriView Proctor.'
+            );
+        } else {
+            showClipboardToast();
+        }
 
-        const isImmediate = (actionKind === 'paste' || actionKind === 'drop');
+        const isImmediate = (actionKind === 'paste' || actionKind === 'drop' || actionKind === 'screenshot');
         if (!isImmediate) {
             state.clipboardMinorCount += 1;
         }
@@ -3147,6 +3523,8 @@ export const init = (config) => {
             paste: strings.clipboardNotePaste || 'Blocked paste attempt (total blocked actions: {count}).',
             contextmenu: strings.clipboardNoteContextmenu || 'Blocked right-click context menu (total blocked actions: {count}).',
             print: strings.clipboardNotePrint || 'Blocked print/save page shortcut (total blocked actions: {count}).',
+            screenshot: strings.clipboardNoteScreenshot ||
+                'Blocked screenshot shortcut attempt (total blocked actions: {count}).',
             shortcut: strings.clipboardNoteShortcut || 'Blocked restricted browser shortcut (total blocked actions: {count}).',
             drop: strings.clipboardNoteDrop ||
                 'Blocked external text or file drop into answer field (total blocked actions: {count}).',
@@ -3157,11 +3535,13 @@ export const init = (config) => {
     };
 
     const setupClipboardGuard = () => {
-        if (!reqClipboard || typeof state.teardownClipboardGuard === 'function') {
+        if ((!reqClipboard && !reqAntiScreenshot) || typeof state.teardownClipboardGuard === 'function') {
             return;
         }
 
-        document.body.classList.add('quizaccess-triview-noprint', 'quizaccess-triview-noclipboard');
+        if (reqClipboard) {
+            document.body.classList.add('quizaccess-triview-noprint', 'quizaccess-triview-noclipboard');
+        }
 
         const registeredDocs = new Map();
         const boundIframes = new WeakSet();
@@ -3217,44 +3597,150 @@ export const init = (config) => {
                 e.stopPropagation();
                 handleClipboardBlocked('contextmenu');
             };
+            const isProtectedModifierKey = (e) => {
+                const k = String(e.key || '');
+                const c = String(e.code || '');
+                return (
+                    k === 'Meta' || k === 'Control' || k === 'Alt' || k === 'AltGraph' || k === 'OS' ||
+                    c === 'MetaLeft' || c === 'MetaRight' ||
+                    c === 'ControlLeft' || c === 'ControlRight' ||
+                    c === 'AltLeft' || c === 'AltRight'
+                );
+            };
+            const isAnyModifierKey = (e) => {
+                if (isProtectedModifierKey(e)) {
+                    return true;
+                }
+                const k = String(e.key || '');
+                const c = String(e.code || '');
+                return (
+                    k === 'Shift' || k === 'CapsLock' ||
+                    c === 'ShiftLeft' || c === 'ShiftRight' || c === 'CapsLock'
+                );
+            };
+            const triggerScreenshotBlocked = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                triggerScreenshotVeil();
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                    navigator.clipboard.writeText('').catch(() => null);
+                }
+                handleClipboardBlocked('screenshot');
+            };
             const onKeyDown = (e) => {
                 const key = String(e.key || '').toLowerCase();
-                if (e.metaKey || (e.ctrlKey && !e.altKey)) {
-                    if (key === 'v') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleClipboardBlocked('paste');
-                        return;
-                    }
-                    if (key === 'c') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleClipboardBlocked('copy');
-                        return;
-                    }
-                    if (key === 'x') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleClipboardBlocked('cut');
-                        return;
-                    }
-                    if (key === 'p') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleClipboardBlocked('print');
-                        return;
-                    }
-                    if (key === 's' || key === 'u') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleClipboardBlocked('shortcut');
-                        return;
+                const code = String(e.code || '');
+                if (reqAntiScreenshot && (e.key === 'PrintScreen' || code === 'PrintScreen' || e.keyCode === 44)) {
+                    triggerScreenshotBlocked(e);
+                    return;
+                }
+                if (reqAntiScreenshot) {
+                    if (isProtectedModifierKey(e)) {
+                        activateModifierVeil(!e.repeat);
+                    } else if (e.metaKey || e.ctrlKey || e.altKey) {
+                        activateModifierVeil(false);
+                        if (!isAnyModifierKey(e)) {
+                            state.modifierSawCompanionKey = true;
+                            if (Date.now() >= state.privacyVeilMinUntil) {
+                                state.privacyVeilLocked = false;
+                                hideVeilPrompt();
+                            }
+                        }
+                    } else if (!isAnyModifierKey(e)) {
+                        dismissPrivacyVeil(false);
                     }
                 }
-                if (e.shiftKey && !e.ctrlKey && !e.metaKey && (e.key === 'Insert' || e.code === 'Insert')) {
+                if (e.metaKey || (e.ctrlKey && !e.altKey)) {
+                    if (reqAntiScreenshot && e.shiftKey && (key === 's' || code === 'KeyS')) {
+                        triggerScreenshotBlocked(e);
+                        return;
+                    }
+                    if (
+                        reqAntiScreenshot &&
+                        e.metaKey &&
+                        e.shiftKey &&
+                        (
+                            key === '3' || key === '4' || key === '5' ||
+                            code === 'Digit3' || code === 'Digit4' || code === 'Digit5'
+                        )
+                    ) {
+                        triggerScreenshotBlocked(e);
+                        return;
+                    }
+                    if (reqClipboard) {
+                        if (!e.shiftKey && key === 'a') {
+                            const rawTarget = e.target;
+                            const targetEl = (rawTarget && rawTarget.nodeType === 3) ? rawTarget.parentElement : rawTarget;
+                            if (!isEditorIframe && !isEditableElement(targetEl)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                handleClipboardBlocked('shortcut');
+                                return;
+                            }
+                        }
+                        if (key === 'v') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleClipboardBlocked('paste');
+                            return;
+                        }
+                        if (key === 'c') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleClipboardBlocked('copy');
+                            return;
+                        }
+                        if (key === 'x') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleClipboardBlocked('cut');
+                            return;
+                        }
+                        if (key === 'p') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleClipboardBlocked('print');
+                            return;
+                        }
+                        if (key === 's' || key === 'u') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleClipboardBlocked('shortcut');
+                            return;
+                        }
+                    }
+                }
+                if (
+                    reqClipboard &&
+                    e.shiftKey &&
+                    !e.ctrlKey &&
+                    !e.metaKey &&
+                    (e.key === 'Insert' || code === 'Insert')
+                ) {
                     e.preventDefault();
                     e.stopPropagation();
                     handleClipboardBlocked('paste');
+                }
+            };
+            const onKeyUp = (e) => {
+                if (e.key === 'PrintScreen' || e.code === 'PrintScreen' || e.keyCode === 44) {
+                    triggerScreenshotBlocked(e);
+                    return;
+                }
+                if (isProtectedModifierKey(e) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                    if (state.privacyVeilLocked) {
+                        return;
+                    }
+                    if (state.modifierSawCompanionKey) {
+                        scheduleModifierVeilRelease();
+                    } else {
+                        lockPrivacyVeil(false);
+                    }
+                }
+            };
+            const onPointerDown = (e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+                    dismissPrivacyVeil(false);
                 }
             };
             const onDragStart = () => {
@@ -3299,24 +3785,36 @@ export const init = (config) => {
                 state.internalDragActive = false;
             };
 
-            targetDoc.addEventListener('copy', onCopy, true);
-            targetDoc.addEventListener('cut', onCut, true);
-            targetDoc.addEventListener('paste', onPaste, true);
-            targetDoc.addEventListener('contextmenu', onContextMenu, true);
+            if (reqClipboard) {
+                targetDoc.addEventListener('copy', onCopy, true);
+                targetDoc.addEventListener('cut', onCut, true);
+                targetDoc.addEventListener('paste', onPaste, true);
+                targetDoc.addEventListener('contextmenu', onContextMenu, true);
+                targetDoc.addEventListener('dragstart', onDragStart, true);
+                targetDoc.addEventListener('dragend', onDragEnd, true);
+                targetDoc.addEventListener('drop', onDrop, true);
+            }
             targetDoc.addEventListener('keydown', onKeyDown, true);
-            targetDoc.addEventListener('dragstart', onDragStart, true);
-            targetDoc.addEventListener('dragend', onDragEnd, true);
-            targetDoc.addEventListener('drop', onDrop, true);
+            if (reqAntiScreenshot) {
+                targetDoc.addEventListener('keyup', onKeyUp, true);
+                targetDoc.addEventListener('pointerdown', onPointerDown, true);
+            }
 
             const teardown = () => {
-                targetDoc.removeEventListener('copy', onCopy, true);
-                targetDoc.removeEventListener('cut', onCut, true);
-                targetDoc.removeEventListener('paste', onPaste, true);
-                targetDoc.removeEventListener('contextmenu', onContextMenu, true);
+                if (reqClipboard) {
+                    targetDoc.removeEventListener('copy', onCopy, true);
+                    targetDoc.removeEventListener('cut', onCut, true);
+                    targetDoc.removeEventListener('paste', onPaste, true);
+                    targetDoc.removeEventListener('contextmenu', onContextMenu, true);
+                    targetDoc.removeEventListener('dragstart', onDragStart, true);
+                    targetDoc.removeEventListener('dragend', onDragEnd, true);
+                    targetDoc.removeEventListener('drop', onDrop, true);
+                }
                 targetDoc.removeEventListener('keydown', onKeyDown, true);
-                targetDoc.removeEventListener('dragstart', onDragStart, true);
-                targetDoc.removeEventListener('dragend', onDragEnd, true);
-                targetDoc.removeEventListener('drop', onDrop, true);
+                if (reqAntiScreenshot) {
+                    targetDoc.removeEventListener('keyup', onKeyUp, true);
+                    targetDoc.removeEventListener('pointerdown', onPointerDown, true);
+                }
             };
 
             registeredDocs.set(targetDoc, {
@@ -3567,7 +4065,152 @@ export const init = (config) => {
                 window.clearTimeout(state.clipboardToastHideTimer);
                 state.clipboardToastHideTimer = null;
             }
-            document.body.classList.remove('quizaccess-triview-noprint', 'quizaccess-triview-noclipboard');
+            dismissPrivacyVeil(true);
+            if (veilPromptEl && veilPromptEl.parentNode) {
+                veilPromptEl.parentNode.removeChild(veilPromptEl);
+            }
+            veilPromptEl = null;
+            if (document.body) {
+                document.body.classList.remove(
+                    'quizaccess-triview-noprint',
+                    'quizaccess-triview-noclipboard',
+                    'quizaccess-triview-screenshot-veil',
+                    'quizaccess-triview-modifier-veil'
+                );
+            }
+        };
+    };
+
+    const setupWatermarkGuard = () => {
+        if (!reqWatermark || typeof state.teardownWatermarkGuard === 'function' || !document.body) {
+            return;
+        }
+
+        let currentDataUrl = buildWatermarkTileDataUrl(watermark, new Date());
+        if (!currentDataUrl) {
+            return;
+        }
+
+        let watermarkEl = null;
+        let restoring = false;
+        let bodyObserver = null;
+        let attrObserver = null;
+        let refreshTimer = null;
+
+        const applyWatermarkStyles = (el) => {
+            if (!el || state.destroyed || restoring) {
+                return;
+            }
+            restoring = true;
+            try {
+                if (el.id !== 'quizaccess-triview-watermark') {
+                    el.id = 'quizaccess-triview-watermark';
+                }
+                if (el.className !== 'quizaccess-triview-watermark') {
+                    el.className = 'quizaccess-triview-watermark';
+                }
+                if (el.hasAttribute('hidden')) {
+                    el.removeAttribute('hidden');
+                }
+                el.setAttribute('aria-hidden', 'true');
+                el.style.position = 'fixed';
+                el.style.inset = '0';
+                el.style.zIndex = '10030';
+                el.style.pointerEvents = 'none';
+                el.style.display = 'block';
+                el.style.visibility = 'visible';
+                el.style.opacity = '1';
+                el.style.backgroundRepeat = 'repeat';
+                el.style.backgroundPosition = '0 0';
+                el.style.backgroundSize = '360px 210px';
+                if (currentDataUrl) {
+                    el.style.backgroundImage = `url("${currentDataUrl}")`;
+                }
+            } finally {
+                restoring = false;
+            }
+        };
+
+        const bindAttrObserver = (el) => {
+            if (attrObserver) {
+                attrObserver.disconnect();
+            }
+            if (!el || typeof window.MutationObserver !== 'function') {
+                return;
+            }
+            attrObserver = new window.MutationObserver(() => {
+                if (!state.destroyed && !restoring) {
+                    applyWatermarkStyles(el);
+                }
+            });
+            attrObserver.observe(el, {
+                attributes: true,
+                attributeFilter: ['style', 'class', 'hidden'],
+            });
+        };
+
+        const ensureWatermarkEl = () => {
+            if (state.destroyed || !document.body) {
+                return;
+            }
+            let el = watermarkEl && watermarkEl.isConnected
+                ? watermarkEl
+                : document.getElementById('quizaccess-triview-watermark');
+            if (!el) {
+                el = document.createElement('div');
+                el.id = 'quizaccess-triview-watermark';
+            }
+            if (!el.isConnected) {
+                document.body.appendChild(el);
+            }
+            applyWatermarkStyles(el);
+            if (watermarkEl !== el) {
+                watermarkEl = el;
+                bindAttrObserver(el);
+            }
+        };
+
+        ensureWatermarkEl();
+
+        if (typeof window.MutationObserver === 'function' && document.body) {
+            bodyObserver = new window.MutationObserver(() => {
+                if (!state.destroyed && !restoring && (!watermarkEl || !watermarkEl.isConnected)) {
+                    ensureWatermarkEl();
+                }
+            });
+            bodyObserver.observe(document.body, {childList: true});
+        }
+
+        refreshTimer = window.setInterval(() => {
+            if (state.destroyed) {
+                return;
+            }
+            const nextDataUrl = buildWatermarkTileDataUrl(watermark, new Date());
+            if (nextDataUrl) {
+                currentDataUrl = nextDataUrl;
+            }
+            ensureWatermarkEl();
+            applyWatermarkStyles(watermarkEl);
+        }, WATERMARK_REFRESH_MS);
+
+        state.teardownWatermarkGuard = () => {
+            if (refreshTimer !== null) {
+                window.clearInterval(refreshTimer);
+                refreshTimer = null;
+            }
+            if (bodyObserver) {
+                bodyObserver.disconnect();
+                bodyObserver = null;
+            }
+            if (attrObserver) {
+                attrObserver.disconnect();
+                attrObserver = null;
+            }
+            if (watermarkEl && watermarkEl.parentNode) {
+                watermarkEl.parentNode.removeChild(watermarkEl);
+            }
+            watermarkEl = null;
+            state.teardownWatermarkGuard = null;
         };
     };
 
@@ -4247,6 +4890,7 @@ export const init = (config) => {
             args: {
                 cmid,
                 sessionid,
+                revokeexisting: Boolean(force),
             },
         }])[0]).then((res) => {
             if (state.destroyed) {
@@ -4653,19 +5297,48 @@ export const init = (config) => {
                 Number(res.secondsago) <= SIDECAM_TOLERANCE_SEC;
 
             if (healthy) {
+                state.sidecamInitialized = true;
                 resolveInterruption('sidecam');
-            } else {
+            } else if (state.sidecamInitialized) {
                 triggerInterruption(
                     'sidecam',
                     'heartbeat_lost',
                     strings.lockMessageHeartbeat || 'Mobile side camera heartbeat timed out.'
                 );
+            } else {
+                state.sidecamOk = false;
+                state.lockReason = state.lockReason ||
+                    strings.lockMessageHeartbeat ||
+                    'Mobile side camera heartbeat timed out.';
+                syncOverlayUI();
             }
             return res;
         }).catch((err) => {
             window.console.error('[quizaccess_triview] guard get_session_status failed:', err);
         }).finally(() => {
             state.sidecamPollInFlight = false;
+        });
+    };
+
+    const pingDesktopPresence = () => {
+        if (reqSidecam || state.destroyed || state.presencePollInFlight) {
+            return;
+        }
+        state.presencePollInFlight = true;
+        Promise.resolve(Ajax.call([{
+            methodname: 'quizaccess_triview_get_session_status',
+            args: {
+                cmid,
+                sessionid,
+            },
+        }])[0]).then((res) => {
+            if (res && res.expired && state.presenceTimer !== null) {
+                window.clearInterval(state.presenceTimer);
+                state.presenceTimer = null;
+            }
+            return res;
+        }).catch(() => null).finally(() => {
+            state.presencePollInFlight = false;
         });
     };
 
@@ -5481,28 +6154,33 @@ export const init = (config) => {
         if (!form) {
             return;
         }
-        const nonce = getDocumentScriptNonce();
+        const amdSnippets = [];
+        const yuiSnippets = [];
         const inlineScripts = Array.from(form.querySelectorAll('script'));
         inlineScripts.forEach((oldScript) => {
-            if (!isExecutableScriptElement(oldScript)) {
-                return;
-            }
-            const scriptCode = oldScript.textContent || '';
-            if (/quizaccess_triview|\bM\.cfg\s*=|^\s*var\s+M\s*=\s*\{/i.test(scriptCode)) {
-                return;
-            }
-            const replacement = document.createElement('script');
-            Array.from(oldScript.attributes).forEach((attr) => {
-                replacement.setAttribute(attr.name, attr.value);
-            });
-            if (nonce && !replacement.nonce) {
-                replacement.nonce = nonce;
-            }
-            replacement.textContent = scriptCode;
+            const hasSrc = oldScript.hasAttribute('src');
+            const executable = isExecutableScriptElement(oldScript);
+            const clean = (!hasSrc && executable) ? stripScriptCdata(oldScript.textContent || '') : '';
             if (oldScript.parentNode) {
-                oldScript.parentNode.replaceChild(replacement, oldScript);
+                oldScript.parentNode.removeChild(oldScript);
+            }
+            if (!clean) {
+                return;
+            }
+            if (
+                /quizaccess_triview|\bM\.cfg\s*=|^\s*var\s+M\s*=\s*\{|\bYUI_config\s*=|^M\.str\s*=|^M\.yui\.add_module\s*\(/i
+                    .test(clean)
+            ) {
+                return;
+            }
+            if (clean.indexOf('require') !== -1) {
+                extractSafeAmdSnippets(clean, amdSnippets);
+            }
+            if (clean.indexOf('Y.use') !== -1) {
+                extractSafeYuiSnippets(clean, yuiSnippets);
             }
         });
+        runWhitelistedWidgetSnippets(amdSnippets, yuiSnippets);
     };
 
     const rebindQuizAutosave = () => {
@@ -5629,7 +6307,7 @@ export const init = (config) => {
         markFormClean(currentForm);
 
         const nextAction = newForm.getAttribute('action');
-        if (nextAction) {
+        if (nextAction && isSafeSameOriginUrl(nextAction, '/mod/quiz/')) {
             currentForm.setAttribute('action', nextAction);
         }
         replaceContainerChildrenFromParsed(currentForm, newForm);
@@ -5689,11 +6367,52 @@ export const init = (config) => {
     };
 
     const navigateAwaySafely = (form, targetUrl) => {
+        if (!isSafeSameOriginUrl(targetUrl, '')) {
+            return;
+        }
         state.leavingAttempt = true;
         markFormClean(form);
         flushAudioClipIfReady(AUDIO_PARTIAL_MIN_MS, false).catch(() => null).finally(() => {
             window.location.href = targetUrl;
         });
+    };
+
+    const sendLeaveSignal = (immediate) => {
+        if (state.leaveSignalSent && !immediate) {
+            return;
+        }
+        const M = window.M || {};
+        if (!M.cfg || !M.cfg.wwwroot || !M.cfg.sesskey) {
+            return;
+        }
+        state.leaveSignalSent = true;
+        const url = `${M.cfg.wwwroot}/lib/ajax/service.php` +
+            `?sesskey=${encodeURIComponent(M.cfg.sesskey)}` +
+            `&info=quizaccess_triview_leave_attempt`;
+        const body = JSON.stringify([{
+            index: 0,
+            methodname: 'quizaccess_triview_leave_attempt',
+            args: {
+                cmid,
+                sessionid,
+                immediate: Boolean(immediate),
+            },
+        }]);
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+            const blob = new window.Blob([body], {type: 'application/json'});
+            if (navigator.sendBeacon(url, blob)) {
+                return;
+            }
+        }
+        if (typeof window.fetch === 'function') {
+            window.fetch(url, {
+                method: 'POST',
+                credentials: 'same-origin',
+                keepalive: true,
+                headers: {'Content-Type': 'application/json'},
+                body,
+            }).catch(() => null);
+        }
     };
 
     const exitAttemptPage = () => {
@@ -5704,6 +6423,9 @@ export const init = (config) => {
         }
         if (typeof state.teardownClipboardGuard === 'function') {
             state.teardownClipboardGuard();
+        }
+        if (typeof state.teardownWatermarkGuard === 'function') {
+            state.teardownWatermarkGuard();
         }
         if (typeof state.teardownTranslateGuard === 'function') {
             state.teardownTranslateGuard();
@@ -5726,6 +6448,10 @@ export const init = (config) => {
             window.clearInterval(state.sidecamTimer);
             state.sidecamTimer = null;
         }
+        if (state.presenceTimer !== null) {
+            window.clearInterval(state.presenceTimer);
+            state.presenceTimer = null;
+        }
         cleanupSourceMedia('webcam');
         cleanupSourceMedia('screen');
         cleanupSourceMedia('audio', true);
@@ -5734,6 +6460,7 @@ export const init = (config) => {
             host.parentNode.removeChild(host);
         }
         markFormClean(document.getElementById('responseform'));
+        sendLeaveSignal(true);
         const M = window.M || {};
         window.location.href = ((M.cfg && M.cfg.wwwroot) || '') + '/mod/quiz/view.php?id=' + cmid;
     };
@@ -5785,6 +6512,10 @@ export const init = (config) => {
         });
 
         const actionUrl = form.getAttribute('action') || window.location.href;
+        if (!isSafeSameOriginUrl(actionUrl, '/mod/quiz/')) {
+            fallbackNativeSubmit(form, submitter);
+            return;
+        }
         let finalUrl = window.location.href;
         window.fetch(actionUrl, {
             method: 'POST',
@@ -5797,7 +6528,10 @@ export const init = (config) => {
                 throw new Error(`HTTP ${statusText}`);
             }
             finalUrl = response.url || window.location.href;
-            if (finalUrl.indexOf('mod/quiz/attempt.php') === -1) {
+            if (!isSafeSameOriginUrl(finalUrl, '')) {
+                throw new Error('Cross-origin SPA redirect rejected');
+            }
+            if (!isSafeSameOriginUrl(finalUrl, '/mod/quiz/attempt.php')) {
                 navigateAwaySafely(form, finalUrl);
                 return null;
             }
@@ -5826,7 +6560,7 @@ export const init = (config) => {
 
     const performSpaGet = (targetUrl) => {
         const spaUnsupported = typeof window.fetch !== 'function' || typeof window.DOMParser !== 'function';
-        if (state.spaNavigating || state.destroyed || spaUnsupported) {
+        if (state.spaNavigating || state.destroyed || spaUnsupported || !isSafeSameOriginUrl(targetUrl, '/mod/quiz/attempt.php')) {
             return;
         }
         state.spaNavigating = true;
@@ -5841,7 +6575,10 @@ export const init = (config) => {
                 throw new Error(`HTTP ${statusText}`);
             }
             finalUrl = response.url || targetUrl;
-            if (finalUrl.indexOf('mod/quiz/attempt.php') === -1) {
+            if (!isSafeSameOriginUrl(finalUrl, '')) {
+                throw new Error('Cross-origin SPA redirect rejected');
+            }
+            if (!isSafeSameOriginUrl(finalUrl, '/mod/quiz/attempt.php')) {
                 navigateAwaySafely(document.getElementById('responseform'), finalUrl);
                 return null;
             }
@@ -5927,8 +6664,7 @@ export const init = (config) => {
             if (!link || link.classList.contains('thispage') || link.classList.contains('endtestlink')) {
                 return;
             }
-            const href = link.getAttribute('href') || '';
-            if (href.indexOf('attempt.php') === -1) {
+            if (!isSafeSameOriginUrl(link.href, '/mod/quiz/attempt.php')) {
                 return;
             }
             e.preventDefault();
@@ -6102,10 +6838,13 @@ export const init = (config) => {
         if (reqSidecam) {
             pollSidecam();
             state.sidecamTimer = window.setInterval(pollSidecam, SIDECAM_POLL_MS);
+        } else {
+            state.presenceTimer = window.setInterval(pingDesktopPresence, PC_PRESENCE_POLL_MS);
         }
     };
 
     setupClipboardGuard();
+    setupWatermarkGuard();
     setupNoTranslateGuard();
 
     // Wrap Templates.render jQuery.Deferred in Promise.resolve before chaining.
@@ -6138,15 +6877,51 @@ export const init = (config) => {
         return overlayRoot;
     }).catch((err) => {
         window.console.error('[quizaccess_triview] failed to render lock_overlay template:', err);
-        if (preLockShield && preLockShield.parentNode) {
-            preLockShield.parentNode.removeChild(preLockShield);
-            preLockShield = null;
+        document.body.classList.add('quizaccess-triview-locked');
+        if (!preLockShield || !preLockShield.isConnected) {
+            preLockShield = document.createElement('div');
+            preLockShield.id = 'quizaccess-triview-prelock';
+            preLockShield.className = 'quizaccess-triview-lock-overlay';
+            document.body.appendChild(preLockShield);
         }
-        document.body.classList.remove('quizaccess-triview-locked');
+        preLockShield.textContent = '';
+        const card = document.createElement('div');
+        card.className = 'quizaccess-triview-lock-card';
+        const heading = document.createElement('h2');
+        heading.className = 'quizaccess-triview-lock-title';
+        heading.textContent = strings.guardInitErrorTitle || 'Proctoring initialization failed';
+        const msg = document.createElement('p');
+        msg.className = 'quizaccess-triview-lock-message';
+        msg.textContent = strings.guardInitErrorMessage ||
+            'Monitoring could not be initialized. Reload the page to continue or return to the quiz.';
+        const actions = document.createElement('div');
+        actions.className = 'quizaccess-triview-lock-actions';
+        const reloadBtn = document.createElement('button');
+        reloadBtn.type = 'button';
+        reloadBtn.className = 'btn btn-primary';
+        reloadBtn.textContent = strings.guardInitReloadBtn || 'Reload page';
+        reloadBtn.addEventListener('click', () => {
+            window.location.reload();
+        });
+        const exitBtn = document.createElement('button');
+        exitBtn.type = 'button';
+        exitBtn.className = 'btn btn-secondary quizaccess-triview-lock-exit-btn';
+        exitBtn.textContent = strings.actionExit || 'Back to quiz';
+        exitBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            exitAttemptPage();
+        });
+        actions.appendChild(reloadBtn);
+        actions.appendChild(exitBtn);
+        card.appendChild(heading);
+        card.appendChild(msg);
+        card.appendChild(actions);
+        preLockShield.appendChild(card);
     });
 
     window.addEventListener('pagehide', () => {
         state.destroyed = true;
+        sendLeaveSignal(false);
         if (typeof state.teardownSpa === 'function') {
             state.teardownSpa();
         }
@@ -6155,6 +6930,9 @@ export const init = (config) => {
         }
         if (typeof state.teardownClipboardGuard === 'function') {
             state.teardownClipboardGuard();
+        }
+        if (typeof state.teardownWatermarkGuard === 'function') {
+            state.teardownWatermarkGuard();
         }
         if (typeof state.teardownTranslateGuard === 'function') {
             state.teardownTranslateGuard();
@@ -6165,6 +6943,10 @@ export const init = (config) => {
         if (state.sidecamTimer !== null) {
             window.clearInterval(state.sidecamTimer);
             state.sidecamTimer = null;
+        }
+        if (state.presenceTimer !== null) {
+            window.clearInterval(state.presenceTimer);
+            state.presenceTimer = null;
         }
         let keepAudioStreamForUpload = false;
         if (state.audioRecording && (Date.now() - state.audioRecordingStartedAt >= AUDIO_PARTIAL_MIN_MS)) {

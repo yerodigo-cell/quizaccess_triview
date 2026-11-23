@@ -32,6 +32,9 @@ header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 header('Pragma: no-cache');
 header('Referrer-Policy: no-referrer');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'");
 
 /**
  * Sends a JSON response and terminates execution.
@@ -81,10 +84,36 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
     ]);
 }
 
+$ipbucket = 'invip_' . md5(getremoteaddr());
+if (session_manager::is_rate_limited($ipbucket, 40)) {
+    quizaccess_triview_mobile_json(429, [
+        'ok' => false,
+        'error' => 'rate_limited',
+        'message' => get_string('error_rate_limited', 'quizaccess_triview'),
+    ]);
+}
+
+$maxjsonbytes = 786432;
+$contentlength = isset($_SERVER['CONTENT_LENGTH']) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
+if ($contentlength > $maxjsonbytes) {
+    quizaccess_triview_mobile_json(413, [
+        'ok' => false,
+        'error' => 'payload_too_large',
+        'message' => get_string('error_invalid_image', 'quizaccess_triview'),
+    ]);
+}
+
 $jsonbody = null;
 $contenttype = $_SERVER['CONTENT_TYPE'] ?? '';
 if (stripos($contenttype, 'application/json') !== false) {
-    $rawinput = file_get_contents('php://input');
+    $rawinput = file_get_contents('php://input', false, null, 0, $maxjsonbytes + 1);
+    if ($rawinput === false || strlen($rawinput) > $maxjsonbytes) {
+        quizaccess_triview_mobile_json(413, [
+            'ok' => false,
+            'error' => 'payload_too_large',
+            'message' => get_string('error_invalid_image', 'quizaccess_triview'),
+        ]);
+    }
     $decoded = json_decode($rawinput ?: '', true);
     if (is_array($decoded)) {
         $jsonbody = $decoded;
@@ -93,14 +122,16 @@ if (stripos($contenttype, 'application/json') !== false) {
 
 $token = ($jsonbody !== null && isset($jsonbody['t']))
     ? trim((string) $jsonbody['t'])
-    : optional_param('t', '', PARAM_RAW_TRIMMED);
+    : (isset($_POST['t']) ? trim((string) $_POST['t']) : '');
 $action = ($jsonbody !== null && isset($jsonbody['action']))
     ? clean_param((string) $jsonbody['action'], PARAM_ALPHANUMEXT)
-    : optional_param('action', '', PARAM_ALPHANUMEXT);
+    : (isset($_POST['action']) ? clean_param((string) $_POST['action'], PARAM_ALPHANUMEXT) : '');
 if ($jsonbody !== null && array_key_exists('cameraactive', $jsonbody)) {
     $cameraactive = !empty($jsonbody['cameraactive']);
+} else if (array_key_exists('cameraactive', $_POST)) {
+    $cameraactive = clean_param((string) $_POST['cameraactive'], PARAM_INT) === 1;
 } else {
-    $cameraactive = optional_param('cameraactive', 1, PARAM_INT) === 1;
+    $cameraactive = true;
 }
 
 $lang = ($jsonbody !== null && isset($jsonbody['lang']))
@@ -112,6 +143,7 @@ if (!empty($lang) && function_exists('force_current_language')) {
 
 $session = session_manager::get_session_by_raw_token((string) $token);
 if (!$session) {
+    session_manager::consume_rate_limit($ipbucket, 40, 60);
     quizaccess_triview_mobile_json(401, [
         'ok' => false,
         'error' => 'invalid_token',
@@ -128,13 +160,21 @@ if (empty($lang)) {
 }
 
 $now = time();
-if (session_manager::is_session_expired($session, $now)) {
-    if ($session->status !== session_manager::STATUS_FINISHED && $session->status !== session_manager::STATUS_EXPIRED) {
+session_manager::sync_session_with_attempt($session, $now);
+$cfg = session_manager::get_quiz_config((int) $session->quizid);
+
+if (empty($cfg->enabled) || session_manager::is_session_expired($session, $now)) {
+    if (
+        !empty($cfg->enabled) &&
+        $session->status !== session_manager::STATUS_FINISHED &&
+        $session->status !== session_manager::STATUS_EXPIRED
+    ) {
         $DB->update_record('quizaccess_triview_ses', (object) [
             'id' => (int) $session->id,
             'status' => session_manager::STATUS_EXPIRED,
             'timemodified' => $now,
         ]);
+        $session->status = session_manager::STATUS_EXPIRED;
     }
     session_manager::clear_grace_tokens((int) $session->id, (int) $session->userid);
 
@@ -147,11 +187,71 @@ if (session_manager::is_session_expired($session, $now)) {
     ]);
 }
 
-$cfg = session_manager::get_quiz_config((int) $session->quizid);
 $usedhash = session_manager::hash_token((string) $token);
+$pcactive = session_manager::is_pc_active($session, $now);
 
 switch ($action) {
+    case 'init':
+        if (!session_manager::consume_rate_limit('mob_init_' . (int) $session->id, 20, 60)) {
+            quizaccess_triview_mobile_json(429, [
+                'ok' => false,
+                'error' => 'rate_limited',
+                'message' => get_string('error_rate_limited', 'quizaccess_triview'),
+            ]);
+        }
+
+        $quizname = '';
+        $quiz = $DB->get_record('quiz', ['id' => (int) $session->quizid], 'id, name');
+        if ($quiz) {
+            $cm = get_coursemodule_from_instance('quiz', (int) $quiz->id, 0, false, IGNORE_MISSING);
+            $quizcontext = $cm ? context_module::instance((int) $cm->id, IGNORE_MISSING) : null;
+            $quizname = $quizcontext
+                ? format_string($quiz->name, true, ['context' => $quizcontext])
+                : format_string($quiz->name, true);
+        }
+
+        $alreadyclaimed = ((int) $session->mobilepaired === 1) ||
+            session_manager::has_sidecam_image_capture((int) $session->id);
+        if (!$pcactive) {
+            session_manager::suspend_mobile_for_pc_absence($session, $now);
+        }
+        $sessiontoken = null;
+        if ($alreadyclaimed) {
+            $sessiontoken = session_manager::rotate_exclusive_mobile_token($session, $now);
+        }
+
+        $response = [
+            'ok' => true,
+            'action' => 'init',
+            'sessionid' => (int) $session->id,
+            'status' => (string) $session->status,
+            'mobilepaired' => (int) $session->mobilepaired === 1,
+            'pcactive' => $pcactive,
+            'standby' => !$pcactive,
+            'lastheartbeat' => (int) $session->lastheartbeat,
+            'shotinterval' => (int) $cfg->shotinterval,
+            'quizname' => $quizname,
+        ];
+        if ($sessiontoken !== null) {
+            $response['sessiontoken'] = $sessiontoken;
+        }
+        quizaccess_triview_mobile_json(200, $response);
+        break;
+
     case 'disconnect':
+        if ($session->tokenhash !== $usedhash) {
+            quizaccess_triview_mobile_json(200, [
+                'ok' => true,
+                'action' => 'disconnect',
+                'ignored' => true,
+                'sessionid' => (int) $session->id,
+                'status' => (string) $session->status,
+                'mobilepaired' => (int) $session->mobilepaired === 1,
+                'pcactive' => $pcactive,
+                'standby' => !$pcactive,
+            ]);
+        }
+
         $newstatus = ($session->status === session_manager::STATUS_PREFLIGHT)
             ? session_manager::STATUS_PREFLIGHT
             : session_manager::STATUS_PAUSED;
@@ -170,11 +270,37 @@ switch ($action) {
             'sessionid' => (int) $session->id,
             'status' => (string) $session->status,
             'mobilepaired' => false,
+            'pcactive' => $pcactive,
+            'standby' => !$pcactive,
             'timemodified' => $now,
         ]);
         break;
 
     case 'pair_test':
+        if (!$pcactive) {
+            session_manager::suspend_mobile_for_pc_absence($session, $now);
+            quizaccess_triview_mobile_json(200, [
+                'ok' => true,
+                'action' => 'pair_test',
+                'sessionid' => (int) $session->id,
+                'status' => (string) $session->status,
+                'mobilepaired' => false,
+                'pcactive' => false,
+                'standby' => true,
+                'lastheartbeat' => (int) $session->lastheartbeat,
+                'shotinterval' => (int) $cfg->shotinterval,
+            ]);
+        }
+
+        $limiterror = session_manager::check_capture_rate_and_quota($session, $cfg, 'sidecam', false, true);
+        if ($limiterror !== null) {
+            quizaccess_triview_mobile_json(429, [
+                'ok' => false,
+                'error' => $limiterror,
+                'message' => get_string('error_' . $limiterror, 'quizaccess_triview'),
+            ]);
+        }
+
         $binary = quizaccess_triview_extract_webp_binary($jsonbody);
         if ($binary === null || !session_manager::validate_image_binary($binary)) {
             quizaccess_triview_mobile_json(400, [
@@ -186,51 +312,72 @@ switch ($action) {
 
         $cap = session_manager::store_capture($session, 'sidecam', $binary, 0, 'pair_test');
         $newstatus = (string) $session->status;
+        $sessiontoken = null;
         if ($cameraactive) {
-            if ($session->tokenhash === $usedhash) {
-                session_manager::clear_grace_tokens((int) $session->id, (int) $session->userid);
-            } else {
-                session_manager::promote_token_hash($session, $usedhash);
-            }
             if (
                 $session->status === session_manager::STATUS_PAUSED &&
                 !session_manager::has_open_non_sidecam_incidents((int) $session->id)
             ) {
                 $newstatus = session_manager::STATUS_ACTIVE;
             }
-            $DB->update_record('quizaccess_triview_ses', (object) [
-                'id' => (int) $session->id,
-                'mobilepaired' => 1,
-                'lastheartbeat' => $now,
-                'status' => $newstatus,
-                'timemodified' => $now,
-            ]);
-            $session->mobilepaired = 1;
-            $session->lastheartbeat = $now;
-            $session->status = $newstatus;
+            $sessiontoken = session_manager::rotate_exclusive_mobile_token($session, $now, $newstatus, true);
         }
 
-        quizaccess_triview_mobile_json(200, [
+        $response = [
             'ok' => true,
             'action' => 'pair_test',
             'sessionid' => (int) $session->id,
             'status' => (string) $session->status,
             'mobilepaired' => (int) $session->mobilepaired === 1,
+            'pcactive' => true,
+            'standby' => false,
             'lastheartbeat' => (int) $session->lastheartbeat,
             'shotinterval' => (int) $cfg->shotinterval,
             'captureid' => (int) $cap->id,
             'fileid' => (int) $cap->fileid,
-        ]);
+        ];
+        if ($sessiontoken !== null) {
+            $response['sessiontoken'] = $sessiontoken;
+        }
+        quizaccess_triview_mobile_json(200, $response);
         break;
 
     case 'heartbeat':
-        if (!$cameraactive) {
+        if (!session_manager::consume_rate_limit('mob_hb_' . (int) $session->id, 35, 60)) {
+            quizaccess_triview_mobile_json(429, [
+                'ok' => false,
+                'error' => 'rate_limited',
+                'message' => get_string('error_rate_limited', 'quizaccess_triview'),
+            ]);
+        }
+
+        if (!$pcactive) {
+            session_manager::suspend_mobile_for_pc_absence($session, $now);
+            quizaccess_triview_mobile_json(200, [
+                'ok' => true,
+                'action' => 'heartbeat',
+                'sessionid' => (int) $session->id,
+                'status' => (string) $session->status,
+                'mobilepaired' => false,
+                'pcactive' => false,
+                'standby' => true,
+                'lastheartbeat' => (int) $session->lastheartbeat,
+                'shotinterval' => (int) $cfg->shotinterval,
+            ]);
+        }
+
+        $haspairedimage = ((int) $session->mobilepaired === 1) ||
+            session_manager::has_sidecam_image_capture((int) $session->id);
+
+        if (!$cameraactive || !$haspairedimage) {
             quizaccess_triview_mobile_json(200, [
                 'ok' => true,
                 'action' => 'heartbeat',
                 'sessionid' => (int) $session->id,
                 'status' => (string) $session->status,
                 'mobilepaired' => (int) $session->mobilepaired === 1,
+                'pcactive' => true,
+                'standby' => false,
                 'lastheartbeat' => (int) $session->lastheartbeat,
                 'shotinterval' => (int) $cfg->shotinterval,
             ]);
@@ -244,7 +391,10 @@ switch ($action) {
             $newstatus = session_manager::STATUS_ACTIVE;
         }
 
-        session_manager::promote_token_hash($session, $usedhash);
+        if ($session->tokenhash !== $usedhash) {
+            session_manager::promote_token_hash($session, $usedhash);
+            session_manager::clear_grace_tokens((int) $session->id, (int) $session->userid);
+        }
         $update = (object) [
             'id' => (int) $session->id,
             'mobilepaired' => 1,
@@ -263,21 +413,52 @@ switch ($action) {
             'sessionid' => (int) $session->id,
             'status' => (string) $session->status,
             'mobilepaired' => (int) $session->mobilepaired === 1,
+            'pcactive' => true,
+            'standby' => false,
             'lastheartbeat' => $now,
             'shotinterval' => (int) $cfg->shotinterval,
         ]);
         break;
 
     case 'capture':
+        if (!$pcactive) {
+            session_manager::suspend_mobile_for_pc_absence($session, $now);
+            quizaccess_triview_mobile_json(200, [
+                'ok' => true,
+                'action' => 'capture',
+                'captured' => false,
+                'sessionid' => (int) $session->id,
+                'status' => (string) $session->status,
+                'mobilepaired' => false,
+                'pcactive' => false,
+                'standby' => true,
+                'lastheartbeat' => (int) $session->lastheartbeat,
+                'shotinterval' => (int) $cfg->shotinterval,
+            ]);
+        }
+
         if (
-            !$cameraactive &&
-            (int) $session->mobilepaired !== 1 &&
-            !in_array($session->status, [session_manager::STATUS_ACTIVE, session_manager::STATUS_PAUSED], true)
+            ($session->status === session_manager::STATUS_PREFLIGHT && (int) $session->mobilepaired !== 1) ||
+            !session_manager::has_sidecam_image_capture((int) $session->id) ||
+            (
+                !$cameraactive &&
+                (int) $session->mobilepaired !== 1 &&
+                !in_array($session->status, [session_manager::STATUS_ACTIVE, session_manager::STATUS_PAUSED], true)
+            )
         ) {
             quizaccess_triview_mobile_json(400, [
                 'ok' => false,
                 'error' => 'not_paired',
                 'message' => get_string('error_mobile_not_paired', 'quizaccess_triview'),
+            ]);
+        }
+
+        $limiterror = session_manager::check_capture_rate_and_quota($session, $cfg, 'sidecam', false, false);
+        if ($limiterror !== null) {
+            quizaccess_triview_mobile_json(429, [
+                'ok' => false,
+                'error' => $limiterror,
+                'message' => get_string('error_' . $limiterror, 'quizaccess_triview'),
             ]);
         }
 
@@ -292,7 +473,10 @@ switch ($action) {
 
         $cap = session_manager::store_capture($session, 'sidecam', $binary, 0, null);
         if ($cameraactive) {
-            session_manager::promote_token_hash($session, $usedhash);
+            if ($session->tokenhash !== $usedhash) {
+                session_manager::promote_token_hash($session, $usedhash);
+                session_manager::clear_grace_tokens((int) $session->id, (int) $session->userid);
+            }
             $newstatus = (string) $session->status;
             if (
                 $session->status === session_manager::STATUS_PAUSED &&
@@ -315,9 +499,12 @@ switch ($action) {
         quizaccess_triview_mobile_json(200, [
             'ok' => true,
             'action' => 'capture',
+            'captured' => true,
             'sessionid' => (int) $session->id,
             'status' => (string) $session->status,
             'mobilepaired' => (int) $session->mobilepaired === 1,
+            'pcactive' => true,
+            'standby' => false,
             'lastheartbeat' => (int) $session->lastheartbeat,
             'shotinterval' => (int) $cfg->shotinterval,
             'captureid' => (int) $cap->id,

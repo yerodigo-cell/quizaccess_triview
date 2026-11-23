@@ -245,6 +245,8 @@ export const init = (config) => {
     let audioMeterTimer = null;
     let pollTimer = null;
     let pollInFlight = false;
+    let formSubmitted = false;
+    let leaveSignalSent = false;
 
     const getForm = () => root.closest('form');
 
@@ -596,7 +598,46 @@ export const init = (config) => {
         }
     };
 
+    const sendPreflightLeave = (immediate) => {
+        if (!reqSidecam || sessionId <= 0 || (leaveSignalSent && !immediate)) {
+            return;
+        }
+        const M = window.M || {};
+        if (!M.cfg || !M.cfg.wwwroot || !M.cfg.sesskey) {
+            return;
+        }
+        leaveSignalSent = true;
+        const url = `${M.cfg.wwwroot}/lib/ajax/service.php` +
+            `?sesskey=${encodeURIComponent(M.cfg.sesskey)}` +
+            `&info=quizaccess_triview_leave_attempt`;
+        const body = JSON.stringify([{
+            index: 0,
+            methodname: 'quizaccess_triview_leave_attempt',
+            args: {
+                cmid: Number(cmid),
+                sessionid: Number(sessionId),
+                immediate: Boolean(immediate),
+            },
+        }]);
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+            const blob = new window.Blob([body], {type: 'application/json'});
+            if (navigator.sendBeacon(url, blob)) {
+                return;
+            }
+        }
+        if (typeof window.fetch === 'function') {
+            window.fetch(url, {
+                method: 'POST',
+                credentials: 'same-origin',
+                keepalive: true,
+                headers: {'Content-Type': 'application/json'},
+                body,
+            }).catch(() => null);
+        }
+    };
+
     const createOrSyncSession = (consentValue, forceRefresh) => {
+        leaveSignalSent = false;
         syncCount++;
         updateReadiness();
 
@@ -673,6 +714,7 @@ export const init = (config) => {
         if (!reqSidecam || sessionId <= 0 || pollInFlight) {
             return;
         }
+        leaveSignalSent = false;
         pollInFlight = true;
 
         // Wrap jQuery.Deferred returned by core/ajax into a native ES6 Promise before chaining .finally().
@@ -965,12 +1007,15 @@ export const init = (config) => {
     if (form) {
         form.addEventListener('submit', (e) => {
             if (e.submitter && e.submitter.name === 'cancel') {
+                sendPreflightLeave(true);
                 return;
             }
             updateReadiness();
             if (!isAllReady()) {
                 e.preventDefault();
                 e.stopPropagation();
+            } else {
+                formSubmitted = true;
             }
         });
     }
@@ -1016,6 +1061,7 @@ export const init = (config) => {
         )) {
             modalOpened = false;
             stopPolling();
+            sendPreflightLeave(true);
         }
     };
     const bootstrapPreflight = () => {
@@ -1038,6 +1084,9 @@ export const init = (config) => {
         window.addEventListener('pagehide', () => {
             document.removeEventListener('click', onDocumentClick);
             stopPolling();
+            if (!formSubmitted) {
+                sendPreflightLeave(false);
+            }
             stopAudioMeter();
             stopStream(audioStream);
             stopStream(webcamStream);

@@ -42,6 +42,8 @@ $incidentsonly = optional_param('incidentsonly', 0, PARAM_BOOL);
 $showunstarted = optional_param('showunstarted', 0, PARAM_BOOL);
 $page = max(0, optional_param('page', 0, PARAM_INT));
 $perpage = 60;
+$sespage = max(0, optional_param('sespage', 0, PARAM_INT));
+$sesperpage = 50;
 $action = optional_param('action', '', PARAM_ALPHA);
 $confirm = optional_param('confirm', 0, PARAM_BOOL);
 $deletesessionid = optional_param('deletesessionid', 0, PARAM_INT);
@@ -55,14 +57,48 @@ $context = context_module::instance($cm->id);
 require_capability('quizaccess/triview:viewreport', $context);
 $canmanage = has_capability('quizaccess/triview:manage', $context);
 $quizid = (int) $quiz->id;
+$alloweduserids = session_manager::get_accessible_group_user_ids($course, $cm, $context);
+$grouprestricted = ($alloweduserids !== null);
+$candeleteall = ($canmanage && !$grouprestricted);
 
-// Clear a hidden session selection if it does not belong to this quiz or the newly chosen student filter.
+$applygroupfilter = static function (
+    array &$wheres,
+    array &$params,
+    string $alias,
+    string $prefix
+) use ($DB, $alloweduserids): void {
+    if ($alloweduserids === null) {
+        return;
+    }
+    if (empty($alloweduserids)) {
+        $wheres[] = '1 = 0';
+        return;
+    }
+    [$grpsql, $grpparams] = $DB->get_in_or_equal($alloweduserids, SQL_PARAMS_NAMED, $prefix);
+    $wheres[] = "{$alias}.userid {$grpsql}";
+    $params += $grpparams;
+};
+
+if ($grouprestricted) {
+    if ($filteruserid > 0 && !in_array($filteruserid, $alloweduserids, true)) {
+        $filteruserid = 0;
+    }
+    if ($filterattemptid > 0) {
+        $attemptuserid = (int) $DB->get_field('quiz_attempts', 'userid', ['id' => $filterattemptid, 'quiz' => $quizid]);
+        if ($attemptuserid <= 0 || !in_array($attemptuserid, $alloweduserids, true)) {
+            $filterattemptid = 0;
+        }
+    }
+}
+
+// Clear a hidden session selection if it does not belong to this quiz, group scope, or student filter.
 if ($filtersessionid > 0) {
     $sessioncheckparams = ['id' => $filtersessionid, 'quizid' => $quizid];
     if ($filteruserid > 0) {
         $sessioncheckparams['userid'] = $filteruserid;
     }
-    if (!$DB->record_exists('quizaccess_triview_ses', $sessioncheckparams)) {
+    $selectedsesrec = $DB->get_record('quizaccess_triview_ses', $sessioncheckparams, 'id, userid');
+    if (!$selectedsesrec || ($grouprestricted && !in_array((int) $selectedsesrec->userid, $alloweduserids, true))) {
         $filtersessionid = 0;
     }
 }
@@ -86,6 +122,9 @@ if ($incidentsonly) {
 if ($showunstarted) {
     $pageparams['showunstarted'] = 1;
 }
+if ($sespage > 0) {
+    $pageparams['sespage'] = $sespage;
+}
 if ($page > 0) {
     $pageparams['page'] = $page;
 }
@@ -96,9 +135,10 @@ $PAGE->set_title(get_string('report_title', 'quizaccess_triview') . ': ' . forma
 $PAGE->set_heading(format_string($course->fullname));
 $PAGE->set_pagelayout('report');
 
-// Compute chronological per-quiz sequential session numbers (1..N) across the quiz scope.
+// Compute chronological per-quiz sequential session numbers (1..N) across the accessible quiz scope.
 $seqwhere = ['s.quizid = :quizid'];
 $seqparams = ['quizid' => $quizid];
+$applygroupfilter($seqwhere, $seqparams, 's', 'seqgrp');
 if (!$showunstarted) {
     [$seqnonorphansql, $seqnonorphanparams] = session_manager::non_orphan_session_sql('s', 'seqstpre');
     $seqextraids = array_values(array_unique(array_filter(
@@ -131,7 +171,6 @@ foreach ($seqsessionids as $seqsid) {
 // Handle privileged deletion actions (session, student, or all quiz records) with CSRF + confirmation.
 if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
     require_capability('quizaccess/triview:manage', $context);
-    require_sesskey();
 
     $cancelurl = new moodle_url('/mod/quiz/accessrule/triview/report.php', $pageparams);
     $confirmurl = null;
@@ -144,10 +183,14 @@ if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
             '*',
             MUST_EXIST
         );
+        if ($grouprestricted && !in_array((int) $targetsession->userid, $alloweduserids, true)) {
+            throw new \required_capability_exception($context, 'moodle/site:accessallgroups', 'nopermissions', '');
+        }
         $targetuser = $DB->get_record('user', ['id' => (int) $targetsession->userid], '*', MUST_EXIST);
         $targetsessionnum = $sessionnummap[(int) $targetsession->id] ?? (int) $targetsession->id;
 
         if ($confirm && data_submitted()) {
+            require_sesskey();
             session_manager::delete_session((int) $targetsession->id, $context);
             $redirectparams = $pageparams;
             if ($filtersessionid === (int) $targetsession->id) {
@@ -170,9 +213,13 @@ if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
         ]);
     } else if ($action === 'deleteuser') {
         $targetuserid = $deleteuserid > 0 ? $deleteuserid : $filteruserid;
+        if ($grouprestricted && !in_array($targetuserid, $alloweduserids, true)) {
+            throw new \required_capability_exception($context, 'moodle/site:accessallgroups', 'nopermissions', '');
+        }
         $targetuser = $DB->get_record('user', ['id' => $targetuserid], '*', MUST_EXIST);
 
         if ($confirm && data_submitted()) {
+            require_sesskey();
             session_manager::delete_user_quiz_sessions($quizid, (int) $targetuser->id, $context);
             $redirectparams = ['cmid' => (int) $cm->id];
             if ($filtersourcetype !== '') {
@@ -194,7 +241,11 @@ if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
         ]));
         $confirmmsg = get_string('report_delete_user_confirm', 'quizaccess_triview', fullname($targetuser));
     } else if ($action === 'deleteall') {
+        if ($grouprestricted) {
+            throw new \required_capability_exception($context, 'moodle/site:accessallgroups', 'nopermissions', '');
+        }
         if ($confirm && data_submitted()) {
+            require_sesskey();
             session_manager::delete_all_quiz_sessions($quizid, $context);
             \core\notification::success(get_string('report_delete_all_success', 'quizaccess_triview'));
             redirect(new moodle_url('/mod/quiz/accessrule/triview/report.php', ['cmid' => (int) $cm->id]));
@@ -218,6 +269,7 @@ if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
 // Load distinct students who have TriView sessions in this quiz for the filter dropdown.
 $studentwhere = ['s.quizid = :quizid'];
 $studentparams = ['quizid' => $quizid];
+$applygroupfilter($studentwhere, $studentparams, 's', 'stugrp');
 if (!$showunstarted) {
     [$nonorphansql, $nonorphanparams] = session_manager::non_orphan_session_sql('s', 'stustpre');
     if ($filteruserid > 0) {
@@ -247,9 +299,10 @@ foreach ($studentrecords as $stu) {
     ];
 }
 
-// Build session summary list (Master view remains populated even when a session is selected).
+// Build paginated session summary list and aggregate KPIs.
 $seswhere = ['s.quizid = :quizid'];
 $sesparams = ['quizid' => $quizid];
+$applygroupfilter($seswhere, $sesparams, 's', 'sesgrp');
 if ($filteruserid > 0) {
     $seswhere[] = 's.userid = :userid';
     $sesparams['userid'] = $filteruserid;
@@ -269,30 +322,73 @@ if (!$showunstarted) {
     $sesparams += $nonorphanparams;
 }
 
-$sesrecords = $DB->get_records_sql(
-    "SELECT s.*,
-            qa.attempt AS attemptnum,
-            u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename,
-            COUNT(c.id) AS capturescount,
-            COALESCE(SUM(CASE WHEN c.incidentflag = 1 THEN 1 ELSE 0 END), 0) AS incidentscount
+$seswheresql = implode(' AND ', $seswhere);
+$totalsessions = (int) $DB->count_records_sql(
+    "SELECT COUNT(s.id)
        FROM {quizaccess_triview_ses} s
-       JOIN {user} u ON u.id = s.userid
-  LEFT JOIN {quiz_attempts} qa ON qa.id = s.attemptid
-  LEFT JOIN {quizaccess_triview_cap} c ON c.sessionid = s.id
-      WHERE " . implode(' AND ', $seswhere) . "
-   GROUP BY s.id, s.attemptid, s.quizid, s.userid, s.tokenhash, s.tokenexpires,
-            s.mobilepaired, s.isfallbackmobile, s.lastheartbeat, s.status, s.consenttime, s.timecreated, s.timemodified,
-            qa.attempt,
-            u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename
-   ORDER BY s.timecreated DESC, s.id DESC",
+      WHERE {$seswheresql}",
     $sesparams
 );
+$kpistats = $DB->get_record_sql(
+    "SELECT COUNT(c.id) AS totalcaptures,
+            COALESCE(SUM(CASE WHEN c.incidentflag = 1 THEN 1 ELSE 0 END), 0) AS totalincidents
+       FROM {quizaccess_triview_cap} c
+       JOIN {quizaccess_triview_ses} s ON s.id = c.sessionid
+      WHERE {$seswheresql}",
+    $sesparams
+);
+$totalcaptures = $kpistats ? (int) $kpistats->totalcaptures : 0;
+$totalincidents = $kpistats ? (int) $kpistats->totalincidents : 0;
+
+if ($totalsessions > 0) {
+    $maxsespage = max(0, (int) ceil($totalsessions / $sesperpage) - 1);
+    if ($sespage > $maxsespage) {
+        $sespage = $maxsespage;
+    }
+} else {
+    $sespage = 0;
+}
+
+$sesselectsql = "SELECT s.*,
+                        qa.attempt AS attemptnum,
+                        qa.state AS attemptstate,
+                        u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename,
+                        COUNT(c.id) AS capturescount,
+                        COALESCE(SUM(CASE WHEN c.incidentflag = 1 THEN 1 ELSE 0 END), 0) AS incidentscount,
+                        COALESCE(SUM(CASE WHEN c.fileid IS NOT NULL AND c.sourcetype = 'webcam' THEN 1 ELSE 0 END), 0)
+                            AS webcamfiles,
+                        COALESCE(SUM(CASE WHEN c.fileid IS NOT NULL AND c.sourcetype = 'screen' THEN 1 ELSE 0 END), 0)
+                            AS screenfiles,
+                        COALESCE(SUM(CASE WHEN c.fileid IS NOT NULL AND c.sourcetype = 'sidecam' THEN 1 ELSE 0 END), 0)
+                            AS sidecamfiles
+                   FROM {quizaccess_triview_ses} s
+                   JOIN {user} u ON u.id = s.userid
+              LEFT JOIN {quiz_attempts} qa ON qa.id = s.attemptid
+              LEFT JOIN {quizaccess_triview_cap} c ON c.sessionid = s.id";
+$sesgroupbysql = "GROUP BY s.id, s.attemptid, s.quizid, s.userid, s.tokenhash, s.tokenexpires,
+                           s.mobilepaired, s.isfallbackmobile, s.lastheartbeat, s.pcactiveuntil, s.status, s.consenttime,
+                           s.timecreated, s.timemodified,
+                           qa.attempt, qa.state,
+                           u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic,
+                           u.middlename, u.alternatename";
+
+$sesrecords = $totalsessions > 0
+    ? $DB->get_records_sql(
+        "{$sesselectsql}
+          WHERE {$seswheresql}
+       {$sesgroupbysql}
+       ORDER BY s.timecreated DESC, s.id DESC",
+        $sesparams,
+        $sespage * $sesperpage,
+        $sesperpage
+    )
+    : [];
 
 $sessions = [];
 $selectedsession = null;
-$totalsessions = 0;
-$totalcaptures = 0;
-$totalincidents = 0;
+$quizcfg = session_manager::get_quiz_config($quizid);
+$now = time();
+$missingthreshold = max(90, 2 * max(10, (int) ($quizcfg->shotinterval ?? 30)));
 $statusmap = [
     session_manager::STATUS_PREFLIGHT => ['label' => get_string('status_preflight', 'quizaccess_triview'), 'badge' => 'pending'],
     session_manager::STATUS_ACTIVE => ['label' => get_string('status_active', 'quizaccess_triview'), 'badge' => 'ok'],
@@ -311,19 +407,51 @@ if ($filterattemptid > 0) {
 if ($showunstarted) {
     $sessioncloseparams['showunstarted'] = 1;
 }
+if ($sespage > 0) {
+    $sessioncloseparams['sespage'] = $sespage;
+}
 $closeurl = (new moodle_url('/mod/quiz/accessrule/triview/report.php', $sessioncloseparams))->out(false);
 $clockformat = get_string_manager()->string_exists('strftimetime', 'langconfig')
     ? get_string('strftimetime', 'langconfig')
     : '%I:%M %p';
 
-foreach ($sesrecords as $srow) {
-    $totalsessions++;
+$formatsessionrow = static function (\stdClass $srow) use (
+    $cm,
+    $statusmap,
+    $filteruserid,
+    $filterattemptid,
+    $filtersourcetype,
+    $incidentsonly,
+    $showunstarted,
+    $sespage,
+    $pageparams,
+    $canmanage,
+    $sessionnummap,
+    $closeurl,
+    $clockformat,
+    $filtersessionid,
+    $quizcfg,
+    $now,
+    $missingthreshold
+): array {
     $capcount = (int) $srow->capturescount;
     $inccount = (int) $srow->incidentscount;
-    $totalcaptures += $capcount;
-    $totalincidents += $inccount;
-
-    $st = $statusmap[$srow->status] ?? ['label' => s($srow->status), 'badge' => 'neutral'];
+    $attemptclosed = !empty($srow->attemptid) && !empty($srow->attemptstate) && $srow->attemptstate !== 'inprogress';
+    $effectivestatus = (string) $srow->status;
+    if ($attemptclosed && $effectivestatus !== session_manager::STATUS_FINISHED) {
+        $effectivestatus = session_manager::STATUS_FINISHED;
+        $st = $statusmap[session_manager::STATUS_FINISHED];
+    } else if ($effectivestatus === session_manager::STATUS_ACTIVE && !session_manager::is_pc_active($srow, $now)) {
+        if (!empty($srow->attemptid) && ($srow->attemptstate ?? '') === 'inprogress') {
+            $st = ['label' => get_string('status_standby', 'quizaccess_triview'), 'badge' => 'warning'];
+        } else if ((int) ($srow->tokenexpires ?? 0) > 0 && (int) $srow->tokenexpires <= $now) {
+            $st = $statusmap[session_manager::STATUS_EXPIRED];
+        } else {
+            $st = ['label' => get_string('status_standby', 'quizaccess_triview'), 'badge' => 'warning'];
+        }
+    } else {
+        $st = $statusmap[$effectivestatus] ?? ['label' => $effectivestatus, 'badge' => 'neutral'];
+    }
     $sessionfilterparams = [
         'cmid' => (int) $cm->id,
         'sessionid' => (int) $srow->id,
@@ -343,6 +471,9 @@ foreach ($sesrecords as $srow) {
     if ($showunstarted) {
         $sessionfilterparams['showunstarted'] = 1;
     }
+    if ($sespage > 0) {
+        $sessionfilterparams['sespage'] = $sespage;
+    }
     $filterurl = (new moodle_url(
         '/mod/quiz/accessrule/triview/report.php',
         $sessionfilterparams,
@@ -352,12 +483,10 @@ foreach ($sesrecords as $srow) {
         ? (new moodle_url('/mod/quiz/accessrule/triview/report.php', array_merge($pageparams, [
             'action' => 'deletesession',
             'deletesessionid' => (int) $srow->id,
-            'sesskey' => sesskey(),
         ])))->out(false)
         : '';
 
     $studentname = fullname($srow);
-
     $dbsessionid = (int) $srow->id;
     $sessionnum = $sessionnummap[$dbsessionid] ?? $dbsessionid;
     $sessiontooltip = get_string('report_session_id_tooltip', 'quizaccess_triview', $dbsessionid);
@@ -385,8 +514,26 @@ foreach ($sesrecords as $srow) {
     $lastheartbeatdate = $haslastheartbeat ? trim(userdate((int) $srow->lastheartbeat, '%d %b %Y')) : '';
     $lastheartbeatclock = $haslastheartbeat ? trim(userdate((int) $srow->lastheartbeat, $clockformat)) : '';
 
+    $iscompletedoraged = ($effectivestatus === session_manager::STATUS_FINISHED) ||
+        (
+            in_array($effectivestatus, [session_manager::STATUS_ACTIVE, session_manager::STATUS_PAUSED], true) &&
+            ($now - (int) $srow->timecreated) >= $missingthreshold
+        );
+    $hasmissingevidence = false;
+    if ($iscompletedoraged && !empty($quizcfg->enabled)) {
+        if (!empty($quizcfg->reqwebcam) && (int) ($srow->webcamfiles ?? 0) === 0) {
+            $hasmissingevidence = true;
+        }
+        if (!empty($quizcfg->reqscreen) && empty($srow->isfallbackmobile) && (int) ($srow->screenfiles ?? 0) === 0) {
+            $hasmissingevidence = true;
+        }
+        if (!empty($quizcfg->reqsidecam) && (int) ($srow->sidecamfiles ?? 0) === 0) {
+            $hasmissingevidence = true;
+        }
+    }
+
     $isselected = ($dbsessionid === $filtersessionid);
-    $sessionitem = [
+    return [
         'id' => $dbsessionid,
         'sessionnum' => $sessionnum,
         'sessiontooltip' => $sessiontooltip,
@@ -400,6 +547,7 @@ foreach ($sesrecords as $srow) {
         'statuslabel' => $st['label'],
         'statusbadge' => $st['badge'],
         'isfallbackmobile' => !empty($srow->isfallbackmobile),
+        'hasmissingevidence' => $hasmissingevidence,
         'hasconsenttime' => $hasconsenttime,
         'consenttime' => $consenttimefull,
         'consenttimedate' => $consenttimedate,
@@ -417,11 +565,47 @@ foreach ($sesrecords as $srow) {
         'deleteurl' => $deleteurl,
         'isselected' => $isselected,
     ];
-    $sessions[] = $sessionitem;
+};
 
-    if ($isselected) {
+foreach ($sesrecords as $srow) {
+    $sessionitem = $formatsessionrow($srow);
+    $sessions[] = $sessionitem;
+    if ($sessionitem['isselected']) {
         $selectedsession = $sessionitem;
     }
+}
+
+if ($filtersessionid > 0 && $selectedsession === null) {
+    $selwhere = ['s.id = :targetsesid', 's.quizid = :targetquizid'];
+    $selparams = ['targetsesid' => $filtersessionid, 'targetquizid' => $quizid];
+    $applygroupfilter($selwhere, $selparams, 's', 'selgrp');
+    $selrow = $DB->get_record_sql(
+        "{$sesselectsql}
+          WHERE " . implode(' AND ', $selwhere) . "
+       {$sesgroupbysql}",
+        $selparams
+    );
+    if ($selrow) {
+        $selectedsession = $formatsessionrow($selrow);
+    }
+}
+
+$hassessionspagination = false;
+$sessionspaginationbar = '';
+$sessionspaginationsummary = '';
+if ($totalsessions > $sesperpage) {
+    $hassessionspagination = true;
+    $sespagingparams = $pageparams;
+    unset($sespagingparams['sespage']);
+    $sespagingurl = new moodle_url('/mod/quiz/accessrule/triview/report.php', $sespagingparams, 'triview-sessions-heading');
+    $sessionspaginationbar = $OUTPUT->paging_bar($totalsessions, $sespage, $sesperpage, $sespagingurl, 'sespage');
+    $sesfrom = ($sespage * $sesperpage) + 1;
+    $sesto = min($totalsessions, ($sespage + 1) * $sesperpage);
+    $sessionspaginationsummary = get_string('report_showing_sessions_page', 'quizaccess_triview', (object) [
+        'from' => $sesfrom,
+        'to' => $sesto,
+        'total' => $totalsessions,
+    ]);
 }
 
 // On-demand chronological capture and incident timeline (Master-Detail).
@@ -437,11 +621,15 @@ $closetimelineparams = ['cmid' => (int) $cm->id];
 if ($showunstarted) {
     $closetimelineparams['showunstarted'] = 1;
 }
+if ($sespage > 0) {
+    $closetimelineparams['sespage'] = $sespage;
+}
 $closetimelineurl = (new moodle_url('/mod/quiz/accessrule/triview/report.php', $closetimelineparams))->out(false);
 
 if ($showtimeline) {
     $capwhere = ['s.quizid = :quizid'];
     $capparams = ['quizid' => $quizid];
+    $applygroupfilter($capwhere, $capparams, 's', 'capgrp');
     if ($filteruserid > 0) {
         $capwhere[] = 'c.userid = :userid';
         $capparams['userid'] = $filteruserid;
@@ -552,7 +740,7 @@ if ($showtimeline) {
             );
             $displaynotes = trim((string) $displaynotes);
             $formattedtime = userdate((int) $cap->timecreated, $isaudio ? $audiotimeformat : $timeformat);
-            $angle = $anglelabels[$cap->sourcetype] ?? s($cap->sourcetype);
+            $angle = $anglelabels[$cap->sourcetype] ?? (string) $cap->sourcetype;
 
             $capdbsessionid = (int) $cap->sessionid;
             $capsessionnum = $sessionnummap[$capdbsessionid] ?? $capdbsessionid;
@@ -581,7 +769,7 @@ if ($showtimeline) {
                 'attempttooltip' => $capattempttooltip,
                 'hasattempt' => $caphasattempt,
                 'studentname' => fullname($cap),
-                'sourcetype' => s($cap->sourcetype),
+                'sourcetype' => (string) $cap->sourcetype,
                 'anglelabel' => $angle,
                 'isaudio' => $isaudio,
                 'isfocus' => $isfocus,
@@ -592,7 +780,7 @@ if ($showtimeline) {
                 'fileurl' => $fileurl,
                 'imageurl' => !$isaudio ? $fileurl : '',
                 'isincident' => ((int) $cap->incidentflag === 1),
-                'notes' => $displaynotes !== '' ? s($displaynotes) : '',
+                'notes' => $displaynotes,
                 'hasnotes' => $displaynotes !== '',
                 'timeformatted' => $formattedtime,
             ];
@@ -628,6 +816,9 @@ if ($showtimeline) {
     }
     if ($showunstarted) {
         $pillbaseparams['showunstarted'] = 1;
+    }
+    if ($sespage > 0) {
+        $pillbaseparams['sespage'] = $sespage;
     }
 
     $pilldefs = [
@@ -739,11 +930,10 @@ if ($showtimeline && $selectedsession === null) {
 
 $backurl = new moodle_url('/mod/quiz/view.php', ['id' => (int) $cm->id]);
 $reseturl = new moodle_url('/mod/quiz/accessrule/triview/report.php', ['cmid' => (int) $cm->id]);
-$deleteallurl = $canmanage
+$deleteallurl = $candeleteall
     ? (new moodle_url('/mod/quiz/accessrule/triview/report.php', [
         'cmid' => (int) $cm->id,
         'action' => 'deleteall',
-        'sesskey' => sesskey(),
     ]))->out(false)
     : '';
 
@@ -799,8 +989,9 @@ if ($filtersourcetype === 'focusclipboard') {
 
 $templatecontext = [
     'cmid' => (int) $cm->id,
-    'quizname' => format_string($quiz->name),
+    'quizname' => format_string($quiz->name, true, ['context' => $context]),
     'canmanage' => $canmanage,
+    'candeleteall' => $candeleteall,
     'backurl' => $backurl->out(false),
     'reseturl' => $reseturl->out(false),
     'closetimelineurl' => $closetimelineurl,
@@ -823,6 +1014,9 @@ $templatecontext = [
     'totalincidents' => $totalincidents,
     'sessions' => $sessions,
     'hassessions' => !empty($sessions),
+    'hassessionspagination' => $hassessionspagination,
+    'sessionspaginationbar' => $sessionspaginationbar,
+    'sessionspaginationsummary' => $sessionspaginationsummary,
     'showtimeline' => $showtimeline,
     'hasselectedsession' => ($selectedsession !== null),
     'selectedsession' => $selectedsession,

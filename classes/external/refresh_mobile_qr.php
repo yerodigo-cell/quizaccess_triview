@@ -47,22 +47,30 @@ class refresh_mobile_qr extends external_api {
         return new external_function_parameters([
             'cmid' => new external_value(PARAM_INT, 'Course module ID of the quiz.'),
             'sessionid' => new external_value(PARAM_INT, 'TriView session ID.'),
+            'revokeexisting' => new external_value(
+                PARAM_BOOL,
+                'Immediately revoke all prior mobile tokens.',
+                VALUE_DEFAULT,
+                false
+            ),
         ]);
     }
 
     /**
-     * Rotates tokenhash on the existing active/paused session, extends expiry, and returns fresh QR markup.
+     * Rotates tokenhash on the existing active/paused session, extends expiry within bounds, and returns fresh QR markup.
      *
      * @param int $cmid Course module ID of the quiz.
      * @param int $sessionid TriView session ID.
+     * @param bool $revokeexisting Whether to immediately revoke prior grace tokens instead of retaining them.
      * @return array Fresh QR SVG, data URI, mobile URL, and updated token expiration.
      */
-    public static function execute(int $cmid, int $sessionid): array {
+    public static function execute(int $cmid, int $sessionid, bool $revokeexisting = false): array {
         global $DB, $USER;
 
         $params = self::validate_parameters(self::execute_parameters(), [
             'cmid' => $cmid,
             'sessionid' => $sessionid,
+            'revokeexisting' => $revokeexisting,
         ]);
 
         [$course, $cm] = get_course_and_cm_from_cmid($params['cmid'], 'quiz');
@@ -96,17 +104,49 @@ class refresh_mobile_qr extends external_api {
         }
 
         $now = time();
-        session_manager::add_grace_token((int) $session->id, (int) $session->userid, (string) $session->tokenhash);
+        if (
+            session_manager::is_session_expired($session, $now) ||
+            !session_manager::sync_session_with_attempt($session, $now)
+        ) {
+            throw new \moodle_exception('error_session_expired', 'quizaccess_triview');
+        }
+        session_manager::touch_pc_presence($session, session_manager::PC_HEARTBEAT_TIMEOUT_SECONDS, false, $now);
+
+        if (!session_manager::consume_rate_limit('refresh_qr_' . (int) $session->id, 10, 300)) {
+            throw new \moodle_exception('error_rate_limited', 'quizaccess_triview');
+        }
+
+        $timelimit = (int) $DB->get_field('quiz', 'timelimit', ['id' => (int) $cm->instance]);
+        $maxttl = max(
+            session_manager::TOKEN_TTL_SECONDS,
+            $timelimit > 0 ? $timelimit + 7200 : session_manager::TOKEN_TTL_SECONDS
+        );
+        $maxallowedexpiry = (int) $session->timecreated + $maxttl;
+        $proposedexpiry = max((int) $session->tokenexpires, $now + self::RECONNECT_TTL_SECONDS);
+        $tokenexpires = min($maxallowedexpiry, $proposedexpiry);
+        if ($tokenexpires <= $now) {
+            throw new \moodle_exception('error_session_expired', 'quizaccess_triview');
+        }
+
+        if (!empty($params['revokeexisting'])) {
+            session_manager::clear_grace_tokens((int) $session->id, (int) $session->userid);
+        } else {
+            session_manager::add_grace_token((int) $session->id, (int) $session->userid, (string) $session->tokenhash, $now);
+        }
+
         $rawtoken = session_manager::generate_raw_token();
         $tokenhash = session_manager::hash_token($rawtoken);
-        $tokenexpires = max((int) $session->tokenexpires, $now + self::RECONNECT_TTL_SECONDS);
 
-        $DB->update_record('quizaccess_triview_ses', (object) [
+        $update = (object) [
             'id' => (int) $session->id,
             'tokenhash' => $tokenhash,
             'tokenexpires' => $tokenexpires,
             'timemodified' => $now,
-        ]);
+        ];
+        if (!empty($params['revokeexisting'])) {
+            $update->mobilepaired = 0;
+        }
+        $DB->update_record('quizaccess_triview_ses', $update);
 
         $mobileurl = session_manager::build_mobile_url($rawtoken);
         $qrsvg = qr_generator::generate_svg($mobileurl);

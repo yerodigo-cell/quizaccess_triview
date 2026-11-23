@@ -158,5 +158,89 @@ function xmldb_quizaccess_triview_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026111900, 'quizaccess', 'triview');
     }
 
+    if ($oldversion < 2026112100) {
+        $table = new xmldb_table('quizaccess_triview_tok');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('sessionid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('tokenhash', XMLDB_TYPE_CHAR, '64', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timeexpires', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_key('sessionid', XMLDB_KEY_FOREIGN, ['sessionid'], 'quizaccess_triview_ses', ['id']);
+        $table->add_key('userid', XMLDB_KEY_FOREIGN, ['userid'], 'user', ['id']);
+        $table->add_key('tokenhash', XMLDB_KEY_UNIQUE, ['tokenhash']);
+
+        $table->add_index('session_expires', XMLDB_INDEX_NOTUNIQUE, ['sessionid', 'timeexpires']);
+        $table->add_index('timeexpires', XMLDB_INDEX_NOTUNIQUE, ['timeexpires']);
+
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        $prefprefix = $DB->sql_like_escape('quizaccess_triview_tok_') . '%';
+        $DB->delete_records_select(
+            'user_preferences',
+            $DB->sql_like('name', ':prefix', true, true, false),
+            ['prefix' => $prefprefix]
+        );
+
+        upgrade_plugin_savepoint(true, 2026112100, 'quizaccess', 'triview');
+    }
+
+    if ($oldversion < 2026112200) {
+        $table = new xmldb_table('quizaccess_triview_ses');
+        $pcactiveuntilfield = new xmldb_field(
+            'pcactiveuntil',
+            XMLDB_TYPE_INTEGER,
+            '10',
+            null,
+            XMLDB_NOTNULL,
+            null,
+            '0',
+            'lastheartbeat'
+        );
+        if (!$dbman->field_exists($table, $pcactiveuntilfield)) {
+            $dbman->add_field($table, $pcactiveuntilfield);
+        }
+
+        upgrade_plugin_savepoint(true, 2026112200, 'quizaccess', 'triview');
+    }
+
+    if ($oldversion < 2026112300) {
+        $table = new xmldb_table('quizaccess_triview_cfg');
+
+        $reqantiscreenshotfield = new xmldb_field(
+            'reqantiscreenshot',
+            XMLDB_TYPE_INTEGER,
+            '1',
+            null,
+            XMLDB_NOTNULL,
+            null,
+            '1',
+            'reqclipboard'
+        );
+        if (!$dbman->field_exists($table, $reqantiscreenshotfield)) {
+            $dbman->add_field($table, $reqantiscreenshotfield);
+        }
+
+        $reqwatermarkfield = new xmldb_field(
+            'reqwatermark',
+            XMLDB_TYPE_INTEGER,
+            '1',
+            null,
+            XMLDB_NOTNULL,
+            null,
+            '1',
+            'reqantiscreenshot'
+        );
+        if (!$dbman->field_exists($table, $reqwatermarkfield)) {
+            $dbman->add_field($table, $reqwatermarkfield);
+        }
+
+        upgrade_plugin_savepoint(true, 2026112300, 'quizaccess', 'triview');
+    }
+
     return true;
 }

@@ -116,11 +116,14 @@ class create_session extends external_api {
 
         $targetattemptid = (int) $params['attemptid'];
         if ($targetattemptid > 0) {
-            $DB->get_record('quiz_attempts', [
+            $attempt = $DB->get_record('quiz_attempts', [
                 'id' => $targetattemptid,
                 'quiz' => (int) $cm->instance,
                 'userid' => (int) $USER->id,
-            ], 'id', MUST_EXIST);
+            ], 'id, state', MUST_EXIST);
+            if ($attempt->state !== 'inprogress') {
+                throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
+            }
         } else if (!has_capability('mod/quiz:preview', $context)) {
             require_once($CFG->dirroot . '/mod/quiz/locallib.php');
             $quizobj = \mod_quiz\quiz_settings::create_for_cmid((int) $cm->id, (int) $USER->id);
@@ -131,6 +134,31 @@ class create_session extends external_api {
                     throw new \moodle_exception('nomoreattempts', 'quiz');
                 }
             }
+        }
+
+        $willrotateorcreate = !empty($params['forcerefresh']);
+        if (!$willrotateorcreate) {
+            $reusable = null;
+            if ((int) $params['sessionid'] > 0) {
+                $cand = $DB->get_record('quizaccess_triview_ses', [
+                    'id' => (int) $params['sessionid'],
+                    'quizid' => (int) $cm->instance,
+                    'userid' => (int) $USER->id,
+                ]);
+                if ($cand && !session_manager::is_session_expired($cand)) {
+                    $reusable = $cand;
+                }
+            }
+            if (!$reusable) {
+                $reusable = session_manager::find_reusable_session((int) $cm->instance, (int) $USER->id, $targetattemptid);
+            }
+            $willrotateorcreate = ($reusable === null);
+        }
+        if (
+            $willrotateorcreate &&
+            !session_manager::consume_rate_limit('create_ses_' . (int) $USER->id . '_' . (int) $cm->instance, 20, 600)
+        ) {
+            throw new \moodle_exception('error_rate_limited', 'quizaccess_triview');
         }
 
         $result = session_manager::create_or_reuse_session(

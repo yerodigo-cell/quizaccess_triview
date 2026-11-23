@@ -99,52 +99,68 @@ class upload_capture extends external_api {
             throw new \invalid_parameter_exception('Invalid sourcetype; expected webcam, screen, audio, or focus.');
         }
 
+        $cfg = session_manager::get_quiz_config((int) $cm->instance);
+        if (empty($cfg->enabled)) {
+            throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
+        }
+
         $session = $DB->get_record('quizaccess_triview_ses', [
             'id' => (int) $params['sessionid'],
             'quizid' => (int) $cm->instance,
             'userid' => (int) $USER->id,
         ]);
 
-        if (!$session || session_manager::is_session_expired($session)) {
+        if (
+            !$session ||
+            session_manager::is_session_expired($session) ||
+            !in_array($session->status, [session_manager::STATUS_ACTIVE, session_manager::STATUS_PAUSED], true) ||
+            (int) $session->consenttime <= 0 ||
+            empty($session->attemptid)
+        ) {
             throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
         }
 
-        if ((int) $params['attemptid'] > 0 && empty($session->attemptid)) {
-            $attempt = $DB->get_record('quiz_attempts', [
-                'id' => (int) $params['attemptid'],
-                'quiz' => (int) $cm->instance,
-                'userid' => (int) $USER->id,
-            ]);
-            if ($attempt) {
-                $session->attemptid = (int) $attempt->id;
-                $update = (object) [
-                    'id' => (int) $session->id,
-                    'attemptid' => (int) $attempt->id,
-                    'timemodified' => time(),
-                ];
-                if ($session->status === session_manager::STATUS_PREFLIGHT) {
-                    $session->status = session_manager::STATUS_ACTIVE;
-                    $update->status = session_manager::STATUS_ACTIVE;
-                }
-                $DB->update_record('quizaccess_triview_ses', $update);
-            }
+        if ((int) $params['attemptid'] > 0 && (int) $params['attemptid'] !== (int) $session->attemptid) {
+            throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
         }
 
+        $now = time();
+        if (!session_manager::sync_session_with_attempt($session, $now)) {
+            throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
+        }
+        session_manager::touch_pc_presence($session, session_manager::PC_HEARTBEAT_TIMEOUT_SECONDS, false, $now);
+
         $cleannotes = trim((string) $params['notes']);
+        if (\core_text::strlen($cleannotes) > session_manager::MAX_NOTES_LENGTH) {
+            $cleannotes = \core_text::substr($cleannotes, 0, session_manager::MAX_NOTES_LENGTH);
+        }
         $storednotes = $cleannotes !== '' ? $cleannotes : null;
+        $flag = ($params['sourcetype'] === 'audio') ? 1 : (!empty($params['incidentflag']) ? 1 : 0);
+
+        $limiterror = session_manager::check_capture_rate_and_quota(
+            $session,
+            $cfg,
+            $params['sourcetype'],
+            $flag === 1,
+            false
+        );
+        if ($limiterror === 'rate_limited') {
+            throw new \moodle_exception('error_rate_limited', 'quizaccess_triview');
+        }
+        if ($limiterror === 'quota_exceeded') {
+            throw new \moodle_exception('error_quota_exceeded', 'quizaccess_triview');
+        }
 
         if ($params['sourcetype'] === 'audio') {
             $binary = session_manager::decode_audio_base64((string) $params['imagedata']);
             if ($binary === null || !session_manager::validate_audio_binary($binary)) {
                 throw new \moodle_exception('error_invalid_audio', 'quizaccess_triview');
             }
-            $flag = 1;
         } else {
             $binary = session_manager::decode_webp_base64((string) $params['imagedata']);
             if ($binary === null || !session_manager::validate_image_binary($binary)) {
                 throw new \moodle_exception('error_invalid_image', 'quizaccess_triview');
             }
-            $flag = !empty($params['incidentflag']) ? 1 : 0;
         }
 
         $cap = session_manager::store_capture($session, $params['sourcetype'], $binary, $flag, $storednotes);

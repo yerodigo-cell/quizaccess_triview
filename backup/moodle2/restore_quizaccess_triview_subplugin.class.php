@@ -115,12 +115,14 @@ class restore_quizaccess_triview_subplugin extends restore_mod_quiz_access_subpl
             'reqscreen' => isset($data->reqscreen) ? (!empty($data->reqscreen) ? 1 : 0) : 1,
             'reqaudio' => !empty($data->reqaudio) ? 1 : 0,
             'audiosensitivity' => $sensitivity,
-            'shotinterval' => isset($data->shotinterval) ? (int) $data->shotinterval : 30,
+            'shotinterval' => isset($data->shotinterval) ? max(10, min(300, (int) $data->shotinterval)) : 30,
             'strictmonitor' => isset($data->strictmonitor) ? (!empty($data->strictmonitor) ? 1 : 0) : 1,
             'mobilefallback' => $mobilefallback,
             'mobileusers' => $mobileusers,
             'reqfocus' => isset($data->reqfocus) ? (!empty($data->reqfocus) ? 1 : 0) : 1,
             'reqclipboard' => isset($data->reqclipboard) ? (!empty($data->reqclipboard) ? 1 : 0) : 1,
+            'reqantiscreenshot' => isset($data->reqantiscreenshot) ? (!empty($data->reqantiscreenshot) ? 1 : 0) : 1,
+            'reqwatermark' => isset($data->reqwatermark) ? (!empty($data->reqwatermark) ? 1 : 0) : 1,
             'reqnotranslate' => isset($data->reqnotranslate) ? (!empty($data->reqnotranslate) ? 1 : 0) : 1,
             'retentiondays' => isset($data->retentiondays) ? max(0, (int) $data->retentiondays) : 30,
             'timemodified' => isset($data->timemodified) ? (int) $data->timemodified : time(),
@@ -156,6 +158,18 @@ class restore_quizaccess_triview_subplugin extends restore_mod_quiz_access_subpl
         $oldattemptid = !empty($data->attemptid) ? (int) $data->attemptid : 0;
         $mappedattemptid = $oldattemptid > 0 ? (int) $this->get_mappingid('quiz_attempt', $oldattemptid, 0) : 0;
 
+        $allowedstatuses = [
+            \quizaccess_triview\local\session_manager::STATUS_PREFLIGHT,
+            \quizaccess_triview\local\session_manager::STATUS_ACTIVE,
+            \quizaccess_triview\local\session_manager::STATUS_PAUSED,
+            \quizaccess_triview\local\session_manager::STATUS_FINISHED,
+            \quizaccess_triview\local\session_manager::STATUS_EXPIRED,
+        ];
+        $status = isset($data->status) ? (string) $data->status : \quizaccess_triview\local\session_manager::STATUS_FINISHED;
+        if (!in_array($status, $allowedstatuses, true)) {
+            $status = \quizaccess_triview\local\session_manager::STATUS_FINISHED;
+        }
+
         $record = (object) [
             'attemptid' => $mappedattemptid > 0 ? $mappedattemptid : null,
             'quizid' => $quizid,
@@ -165,7 +179,8 @@ class restore_quizaccess_triview_subplugin extends restore_mod_quiz_access_subpl
             'mobilepaired' => 0,
             'isfallbackmobile' => !empty($data->isfallbackmobile) ? 1 : 0,
             'lastheartbeat' => isset($data->lastheartbeat) ? (int) $data->lastheartbeat : 0,
-            'status' => isset($data->status) ? (string) $data->status : 'preflight',
+            'pcactiveuntil' => 0,
+            'status' => $status,
             'consenttime' => isset($data->consenttime) ? (int) $data->consenttime : 0,
             'timecreated' => isset($data->timecreated) ? (int) $data->timecreated : 0,
             'timemodified' => isset($data->timemodified) ? (int) $data->timemodified : 0,
@@ -211,11 +226,17 @@ class restore_quizaccess_triview_subplugin extends restore_mod_quiz_access_subpl
         $oldattemptid = !empty($data->attemptid) ? (int) $data->attemptid : 0;
         $mappedattemptid = $oldattemptid > 0 ? (int) $this->get_mappingid('quiz_attempt', $oldattemptid, 0) : 0;
 
+        $allowedsourcetypes = ['webcam', 'sidecam', 'screen', 'audio', 'focus', 'clipboard', 'translate'];
+        $sourcetype = isset($data->sourcetype) ? (string) $data->sourcetype : '';
+        if (!in_array($sourcetype, $allowedsourcetypes, true)) {
+            return;
+        }
+
         $record = (object) [
             'sessionid' => $newsessionid,
             'attemptid' => $mappedattemptid > 0 ? $mappedattemptid : null,
             'userid' => $userid,
-            'sourcetype' => (string) $data->sourcetype,
+            'sourcetype' => $sourcetype,
             'fileid' => null,
             'incidentflag' => !empty($data->incidentflag) ? 1 : 0,
             'notes' => $data->notes ?? null,

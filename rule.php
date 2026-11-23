@@ -109,6 +109,9 @@ class quizaccess_triview extends access_rule_base {
         $mform->hideIf('triview_mobilefallback', 'triview_enabled', 'notchecked');
         $mform->hideIf('triview_mobilefallback', 'triview_reqscreen', 'notchecked');
 
+        $canviewemail = has_capability('moodle/site:viewuseridentity', $context) &&
+            in_array('email', \core_user\fields::get_identity_fields($context), true);
+
         $useroptions = [];
         $enrolled = get_enrolled_users(
             $context,
@@ -119,7 +122,7 @@ class quizaccess_triview extends access_rule_base {
         );
         foreach ($enrolled as $user) {
             $label = fullname($user);
-            if (!empty($user->email)) {
+            if ($canviewemail && !empty($user->email)) {
                 $label .= ' (' . $user->email . ')';
             }
             $useroptions[(int) $user->id] = $label;
@@ -141,7 +144,7 @@ class quizaccess_triview extends access_rule_base {
                     );
                     foreach ($extrausers as $user) {
                         $label = fullname($user);
-                        if (!empty($user->email)) {
+                        if ($canviewemail && !empty($user->email)) {
                             $label .= ' (' . $user->email . ')';
                         }
                         $useroptions[(int) $user->id] = $label;
@@ -208,6 +211,16 @@ class quizaccess_triview extends access_rule_base {
         $mform->addHelpButton('triview_reqclipboard', 'reqclipboard', 'quizaccess_triview');
         $mform->setDefault('triview_reqclipboard', 1);
         $mform->hideIf('triview_reqclipboard', 'triview_enabled', 'notchecked');
+
+        $mform->addElement('advcheckbox', 'triview_reqantiscreenshot', get_string('reqantiscreenshot', 'quizaccess_triview'));
+        $mform->addHelpButton('triview_reqantiscreenshot', 'reqantiscreenshot', 'quizaccess_triview');
+        $mform->setDefault('triview_reqantiscreenshot', 1);
+        $mform->hideIf('triview_reqantiscreenshot', 'triview_enabled', 'notchecked');
+
+        $mform->addElement('advcheckbox', 'triview_reqwatermark', get_string('reqwatermark', 'quizaccess_triview'));
+        $mform->addHelpButton('triview_reqwatermark', 'reqwatermark', 'quizaccess_triview');
+        $mform->setDefault('triview_reqwatermark', 1);
+        $mform->hideIf('triview_reqwatermark', 'triview_enabled', 'notchecked');
 
         $mform->addElement('advcheckbox', 'triview_reqnotranslate', get_string('reqnotranslate', 'quizaccess_triview'));
         $mform->addHelpButton('triview_reqnotranslate', 'reqnotranslate', 'quizaccess_triview');
@@ -290,6 +303,18 @@ class quizaccess_triview extends access_rule_base {
             return;
         }
 
+        $cmid = !empty($quiz->coursemodule) ? (int) $quiz->coursemodule : 0;
+        if ($cmid <= 0 && !empty($quiz->id)) {
+            $cm = get_coursemodule_from_instance('quiz', (int) $quiz->id, 0, false, IGNORE_MISSING);
+            $cmid = $cm ? (int) $cm->id : 0;
+        }
+        if ($cmid > 0 && isloggedin() && !isguestuser()) {
+            $context = \context_module::instance($cmid, IGNORE_MISSING);
+            if ($context && !has_capability('quizaccess/triview:manage', $context)) {
+                return;
+            }
+        }
+
         $now = time();
         $existing = $DB->get_record('quizaccess_triview_cfg', ['quizid' => (int) $quiz->id]);
 
@@ -325,6 +350,10 @@ class quizaccess_triview extends access_rule_base {
             'mobileusers' => $mobileusers,
             'reqfocus' => isset($quiz->triview_reqfocus) ? (!empty($quiz->triview_reqfocus) ? 1 : 0) : 1,
             'reqclipboard' => isset($quiz->triview_reqclipboard) ? (!empty($quiz->triview_reqclipboard) ? 1 : 0) : 1,
+            'reqantiscreenshot' => isset($quiz->triview_reqantiscreenshot)
+                ? (!empty($quiz->triview_reqantiscreenshot) ? 1 : 0)
+                : 1,
+            'reqwatermark' => isset($quiz->triview_reqwatermark) ? (!empty($quiz->triview_reqwatermark) ? 1 : 0) : 1,
             'reqnotranslate' => isset($quiz->triview_reqnotranslate) ? (!empty($quiz->triview_reqnotranslate) ? 1 : 0) : 1,
             'retentiondays' => isset($quiz->triview_retentiondays) ? max(0, (int) $quiz->triview_retentiondays) : 30,
             'timemodified' => $now,
@@ -403,6 +432,8 @@ class quizaccess_triview extends access_rule_base {
             'triviewcfg.mobileusers AS triview_mobileusers, ' .
             'triviewcfg.reqfocus AS triview_reqfocus, ' .
             'triviewcfg.reqclipboard AS triview_reqclipboard, ' .
+            'triviewcfg.reqantiscreenshot AS triview_reqantiscreenshot, ' .
+            'triviewcfg.reqwatermark AS triview_reqwatermark, ' .
             'triviewcfg.reqnotranslate AS triview_reqnotranslate, ' .
             'triviewcfg.retentiondays AS triview_retentiondays',
             'LEFT JOIN {quizaccess_triview_cfg} triviewcfg ON triviewcfg.quizid = quiz.id',
@@ -439,6 +470,12 @@ class quizaccess_triview extends access_rule_base {
         if (!isset($this->quiz->triview_reqclipboard) || !empty($this->quiz->triview_reqclipboard)) {
             $sources[] = get_string('capture_clipboard', 'quizaccess_triview');
         }
+        if (!isset($this->quiz->triview_reqantiscreenshot) || !empty($this->quiz->triview_reqantiscreenshot)) {
+            $sources[] = get_string('capture_antiscreenshot', 'quizaccess_triview');
+        }
+        if (!isset($this->quiz->triview_reqwatermark) || !empty($this->quiz->triview_reqwatermark)) {
+            $sources[] = get_string('capture_watermark', 'quizaccess_triview');
+        }
         if (!isset($this->quiz->triview_reqnotranslate) || !empty($this->quiz->triview_reqnotranslate)) {
             $sources[] = get_string('capture_translate', 'quizaccess_triview');
         }
@@ -450,22 +487,38 @@ class quizaccess_triview extends access_rule_base {
         $context = $this->quizobj->get_context();
         if (has_capability('quizaccess/triview:viewreport', $context)) {
             $quizid = (int) $this->quiz->id;
-            [$nonorphansql, $nonorphanparams] = session_manager::non_orphan_session_sql('s', 'descstpre');
-            $sessionscount = (int) $DB->count_records_sql(
-                "SELECT COUNT(s.id)
-                   FROM {quizaccess_triview_ses} s
-                  WHERE s.quizid = :quizid
-                    AND {$nonorphansql}",
-                ['quizid' => $quizid] + $nonorphanparams
+            $alloweduserids = session_manager::get_accessible_group_user_ids(
+                $this->quizobj->get_course(),
+                $this->quizobj->get_cm(),
+                $context
             );
-            $incidentscount = (int) $DB->count_records_sql(
-                "SELECT COUNT(c.id)
-                   FROM {quizaccess_triview_cap} c
-                   JOIN {quizaccess_triview_ses} s ON s.id = c.sessionid
-                  WHERE s.quizid = :quizid
-                    AND c.incidentflag = 1",
-                ['quizid' => $quizid]
-            );
+            if ($alloweduserids === []) {
+                $sessionscount = 0;
+                $incidentscount = 0;
+            } else {
+                $groupwhere = '';
+                $groupparams = [];
+                if ($alloweduserids !== null) {
+                    [$grpsql, $groupparams] = $DB->get_in_or_equal($alloweduserids, SQL_PARAMS_NAMED, 'descgrp');
+                    $groupwhere = " AND s.userid {$grpsql}";
+                }
+                [$nonorphansql, $nonorphanparams] = session_manager::non_orphan_session_sql('s', 'descstpre');
+                $sessionscount = (int) $DB->count_records_sql(
+                    "SELECT COUNT(s.id)
+                       FROM {quizaccess_triview_ses} s
+                      WHERE s.quizid = :quizid
+                        AND {$nonorphansql}{$groupwhere}",
+                    ['quizid' => $quizid] + $nonorphanparams + $groupparams
+                );
+                $incidentscount = (int) $DB->count_records_sql(
+                    "SELECT COUNT(c.id)
+                       FROM {quizaccess_triview_cap} c
+                       JOIN {quizaccess_triview_ses} s ON s.id = c.sessionid
+                      WHERE s.quizid = :quizid
+                        AND c.incidentflag = 1{$groupwhere}",
+                    ['quizid' => $quizid] + $groupparams
+                );
+            }
 
             $reporturl = new moodle_url('/mod/quiz/accessrule/triview/report.php', [
                 'cmid' => (int) $this->quizobj->get_cmid(),
@@ -548,6 +601,8 @@ class quizaccess_triview extends access_rule_base {
         $strictmonitor = !empty($this->quiz->triview_strictmonitor);
         $reqfocus = !isset($this->quiz->triview_reqfocus) || !empty($this->quiz->triview_reqfocus);
         $reqclipboard = !isset($this->quiz->triview_reqclipboard) || !empty($this->quiz->triview_reqclipboard);
+        $reqantiscreenshot = !isset($this->quiz->triview_reqantiscreenshot) || !empty($this->quiz->triview_reqantiscreenshot);
+        $reqwatermark = !isset($this->quiz->triview_reqwatermark) || !empty($this->quiz->triview_reqwatermark);
         $reqnotranslate = !isset($this->quiz->triview_reqnotranslate) || !empty($this->quiz->triview_reqnotranslate);
 
         // During a POST validation cycle, never rotate the session token that the student already paired.
@@ -602,6 +657,8 @@ class quizaccess_triview extends access_rule_base {
             'strictmonitor' => $strictmonitor,
             'reqfocus' => $reqfocus,
             'reqclipboard' => $reqclipboard,
+            'reqantiscreenshot' => $reqantiscreenshot,
+            'reqwatermark' => $reqwatermark,
             'reqnotranslate' => $reqnotranslate,
             'canusemobilefallback' => $canusemobilefallback,
             'isfallbackmobile' => $isfallbackmobile,
@@ -640,6 +697,8 @@ class quizaccess_triview extends access_rule_base {
             'strictmonitor' => $strictmonitor,
             'reqfocus' => $reqfocus,
             'reqclipboard' => $reqclipboard,
+            'reqantiscreenshot' => $reqantiscreenshot,
+            'reqwatermark' => $reqwatermark,
             'reqnotranslate' => $reqnotranslate,
             'canusemobilefallback' => $canusemobilefallback,
             'isfallbackmobile' => $isfallbackmobile,
@@ -680,9 +739,10 @@ class quizaccess_triview extends access_rule_base {
             return $errors;
         }
 
+        $now = time();
         $sessionupdates = [];
         if ($consentok && (int) $session->consenttime <= 0) {
-            $sessionupdates['consenttime'] = time();
+            $sessionupdates['consenttime'] = $now;
         }
         $isfallbackmobile = !empty($data['triview_isfallbackmobile']) && $this->can_use_mobile_fallback((int) $USER->id);
         if ($isfallbackmobile && empty($session->isfallbackmobile)) {
@@ -690,16 +750,22 @@ class quizaccess_triview extends access_rule_base {
         }
         if (!empty($sessionupdates)) {
             $sessionupdates['id'] = (int) $session->id;
-            $sessionupdates['timemodified'] = time();
+            $sessionupdates['timemodified'] = $now;
             $DB->update_record('quizaccess_triview_ses', (object) $sessionupdates);
         }
 
         if (!empty($this->quiz->triview_reqsidecam)) {
-            if ((int) $session->mobilepaired !== 1 || !session_manager::is_heartbeat_fresh($session)) {
+            if (
+                (int) $session->mobilepaired !== 1 ||
+                !session_manager::is_heartbeat_fresh($session) ||
+                !session_manager::has_sidecam_image_capture((int) $session->id)
+            ) {
                 $errors['triview_status'] = get_string('error_mobile_not_paired', 'quizaccess_triview');
                 return $errors;
             }
         }
+
+        session_manager::touch_pc_presence($session, session_manager::PC_SETUP_GRACE_SECONDS, true, $now);
 
         $this->validatedsessionid = (int) $session->id;
         if (!isset($SESSION->quizaccess_triview_pending) || !is_array($SESSION->quizaccess_triview_pending)) {
@@ -751,6 +817,7 @@ class quizaccess_triview extends access_rule_base {
                     'id' => (int) $candidate->id,
                     'status' => session_manager::STATUS_ACTIVE,
                     'consenttime' => ((int) $candidate->consenttime > 0) ? (int) $candidate->consenttime : $now,
+                    'pcactiveuntil' => $now + session_manager::PC_SETUP_GRACE_SECONDS,
                     'tokenexpires' => max(
                         (int) $candidate->tokenexpires,
                         session_manager::compute_token_expiry((int) $this->quiz->id, $now)
@@ -838,7 +905,7 @@ class quizaccess_triview extends access_rule_base {
             $attemptid,
             $preferredsessionid
         );
-        if (!$session && empty($this->quiz->triview_reqsidecam)) {
+        if (!$session && empty($this->quiz->triview_reqsidecam) && $frompreflight) {
             $created = session_manager::create_or_reuse_session(
                 (int) $this->quiz->id,
                 (int) $USER->id,
@@ -857,19 +924,35 @@ class quizaccess_triview extends access_rule_base {
         }
 
         if (!$session) {
-            return;
+            unset($SESSION->triview_passed[$this->quiz->id]);
+            unset($SESSION->quizaccess_triview_checked[$attemptid]);
+            unset($SESSION->quizaccess_triview_pending[$this->quiz->id]);
+            redirect(
+                new moodle_url('/mod/quiz/view.php', ['id' => (int) $this->quizobj->get_cmid()]),
+                get_string('error_session_expired', 'quizaccess_triview'),
+                null,
+                \core\output\notification::NOTIFY_WARNING
+            );
         }
 
         $now = time();
-        $freshlyactive = ((int) $session->lastheartbeat > 0 && ($now - (int) $session->lastheartbeat) <= 60);
+        $waspcactive = session_manager::is_pc_active($session, $now);
+        $freshlyactive = $waspcactive && ((int) $session->lastheartbeat > 0 && ($now - (int) $session->lastheartbeat) <= 60);
+        $sessionupdate = (object) [
+            'id' => (int) $session->id,
+            'pcactiveuntil' => $now + session_manager::PC_SETUP_GRACE_SECONDS,
+            'timemodified' => $now,
+        ];
         if ((int) $session->mobilepaired === 1 && ($frompreflight || $freshlyactive)) {
-            $DB->update_record('quizaccess_triview_ses', (object) [
-                'id' => (int) $session->id,
-                'lastheartbeat' => $now,
-                'timemodified' => $now,
-            ]);
+            $sessionupdate->lastheartbeat = $now;
             $session->lastheartbeat = $now;
+        } else if (!$frompreflight && !$waspcactive && (int) $session->mobilepaired === 1) {
+            $sessionupdate->mobilepaired = 0;
+            $session->mobilepaired = 0;
         }
+        $DB->update_record('quizaccess_triview_ses', $sessionupdate);
+        $session->pcactiveuntil = $sessionupdate->pcactiveuntil;
+        $session->timemodified = $now;
         $sidecampaired = ((int) $session->mobilepaired === 1) && session_manager::is_heartbeat_fresh($session, $now);
 
         if (!isset($SESSION->quizaccess_triview_checked) || !is_array($SESSION->quizaccess_triview_checked)) {
@@ -881,12 +964,16 @@ class quizaccess_triview extends access_rule_base {
 
         $reqfocus = !isset($this->quiz->triview_reqfocus) || !empty($this->quiz->triview_reqfocus);
         $reqclipboard = !isset($this->quiz->triview_reqclipboard) || !empty($this->quiz->triview_reqclipboard);
+        $reqantiscreenshot = !isset($this->quiz->triview_reqantiscreenshot) || !empty($this->quiz->triview_reqantiscreenshot);
+        $reqwatermark = !isset($this->quiz->triview_reqwatermark) || !empty($this->quiz->triview_reqwatermark);
         $reqnotranslate = !isset($this->quiz->triview_reqnotranslate) || !empty($this->quiz->triview_reqnotranslate);
         $canusemobilefallback = $this->can_use_mobile_fallback((int) $USER->id);
         $isfallbackmobile = !empty($session->isfallbackmobile) && $canusemobilefallback;
 
         $page->add_body_class('quizaccess-triview-active');
-        if (!empty($this->quiz->triview_reqscreen) && !$isfallbackmobile) {
+        $initiallylocked = (!empty($this->quiz->triview_reqscreen) && !$isfallbackmobile) ||
+            (!empty($this->quiz->triview_reqsidecam) && !$sidecampaired);
+        if ($initiallylocked) {
             $page->add_body_class('quizaccess-triview-locked');
         }
         if ($reqclipboard) {
@@ -922,12 +1009,20 @@ class quizaccess_triview extends access_rule_base {
             'reqaudio' => !empty($this->quiz->triview_reqaudio),
             'reqfocus' => $reqfocus,
             'reqclipboard' => $reqclipboard,
+            'reqantiscreenshot' => $reqantiscreenshot,
+            'reqwatermark' => $reqwatermark,
             'reqnotranslate' => $reqnotranslate,
             'canusemobilefallback' => $canusemobilefallback,
             'isfallbackmobile' => $isfallbackmobile,
             'audiosensitivity' => $audiosensitivity,
             'strictmonitor' => !empty($this->quiz->triview_strictmonitor),
             'shotinterval' => max(10, min(300, (int) ($this->quiz->triview_shotinterval ?? 30))),
+            'watermark' => [
+                'fullname' => fullname($USER),
+                'username' => (string) ($USER->username ?? ''),
+                'userid' => (int) $USER->id,
+                'attemptid' => $attemptid,
+            ],
             'strings' => [
                 'hudTitle' => get_string('guard_hud_title', 'quizaccess_triview'),
                 'hudCamHide' => get_string('guard_hud_cam_hide', 'quizaccess_triview'),
@@ -984,8 +1079,11 @@ class quizaccess_triview extends access_rule_base {
                 'clipboardNotePaste' => get_string('incident_clipboard_paste', 'quizaccess_triview'),
                 'clipboardNoteContextmenu' => get_string('incident_clipboard_contextmenu', 'quizaccess_triview'),
                 'clipboardNotePrint' => get_string('incident_clipboard_print', 'quizaccess_triview'),
+                'clipboardNoteScreenshot' => get_string('incident_clipboard_screenshot', 'quizaccess_triview'),
                 'clipboardNoteShortcut' => get_string('incident_clipboard_shortcut', 'quizaccess_triview'),
                 'clipboardNoteDrop' => get_string('incident_clipboard_drop', 'quizaccess_triview'),
+                'screenshotToast' => get_string('screenshot_blocked_toast', 'quizaccess_triview'),
+                'privacyVeilHint' => get_string('privacy_veil_resume_hint', 'quizaccess_triview'),
                 'translateAlertTitle' => get_string('translate_alert_title', 'quizaccess_triview'),
                 'translateAlertSubtitle' => get_string('translate_alert_subtitle', 'quizaccess_triview'),
                 'translateAlertMessage' => get_string('translate_alert_message', 'quizaccess_triview'),
@@ -993,6 +1091,9 @@ class quizaccess_triview extends access_rule_base {
                 'translateReloadBtn' => get_string('translate_reload_button', 'quizaccess_triview'),
                 'translateIncidentNote' => get_string('incident_translate_detected', 'quizaccess_triview'),
                 'translateRestoredNote' => get_string('incident_translate_restored', 'quizaccess_triview'),
+                'guardInitErrorTitle' => get_string('guard_init_error_title', 'quizaccess_triview'),
+                'guardInitErrorMessage' => get_string('guard_init_error_message', 'quizaccess_triview'),
+                'guardInitReloadBtn' => get_string('guard_init_reload_btn', 'quizaccess_triview'),
             ],
         ];
         $page->requires->js_call_amd('quizaccess_triview/attempt_guard', 'init', [$guardconfig]);

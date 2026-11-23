@@ -52,8 +52,20 @@ class session_manager {
     /** @var int Maximum tolerated gap in seconds since the last mobile heartbeat. */
     public const HEARTBEAT_TIMEOUT_SECONDS = 16;
 
-    /** @var string Prefix used in user_preferences to retain grace token hashes after QR rotation. */
-    private const GRACE_TOKEN_PREF_PREFIX = 'quizaccess_triview_tok_';
+    /** @var int Maximum tolerated gap in seconds since the last desktop presence refresh. */
+    public const PC_HEARTBEAT_TIMEOUT_SECONDS = 20;
+
+    /** @var int Grace window in seconds during preflight-to-attempt handoff and page load. */
+    public const PC_SETUP_GRACE_SECONDS = 30;
+
+    /** @var int Short grace window in seconds on pagehide so normal reloads do not trigger standby. */
+    public const PC_LEAVE_GRACE_SECONDS = 8;
+
+    /** @var int Remaining seconds threshold below which active polls refresh pcactiveuntil. */
+    private const PC_REFRESH_THRESHOLD_SECONDS = 12;
+
+    /** @var int Lifetime in seconds for retained grace token hashes after QR rotation (2 minutes). */
+    public const GRACE_TOKEN_TTL_SECONDS = 120;
 
     /** @var int Maximum number of prior grace token hashes retained per active session. */
     private const MAX_GRACE_TOKENS = 5;
@@ -63,6 +75,43 @@ class session_manager {
 
     /** @var int Maximum allowed size in bytes for an event-triggered audio clip (500 KB). */
     public const MAX_AUDIO_BYTES = 512000;
+
+    /** @var int Maximum total capture/telemetry rows permitted per proctoring session. */
+    public const MAX_CAPTURES_PER_SESSION = 4000;
+
+    /** @var int Maximum capture rows permitted while a session is still in preflight status. */
+    public const MAX_PREFLIGHT_CAPTURES_PER_SESSION = 10;
+
+    /** @var int Maximum telemetry incident/recovery rows permitted per session. */
+    public const MAX_INCIDENTS_PER_SESSION = 500;
+
+    /** @var int Maximum audio clip captures permitted per session. */
+    public const MAX_AUDIO_CLIPS_PER_SESSION = 120;
+
+    /** @var int Maximum character length stored in capture/incident notes. */
+    public const MAX_NOTES_LENGTH = 500;
+
+    /** @var int Minimum server-side cooldown in seconds between uploaded audio clips per session. */
+    public const AUDIO_MIN_INTERVAL_SECONDS = 15;
+
+    /** @var int Minimum server-side interval in seconds between incident image captures per angle. */
+    public const INCIDENT_CAPTURE_MIN_INTERVAL_SECONDS = 2;
+
+    /** @var array<string, array{sources: string[], incident: bool}> Whitelist of telemetry event types and allowed sources. */
+    public const ALLOWED_INCIDENT_EVENTS = [
+        'webcam_stopped' => ['sources' => ['webcam'], 'incident' => true],
+        'screen_stopped' => ['sources' => ['screen'], 'incident' => true],
+        'wrong_surface' => ['sources' => ['screen'], 'incident' => true],
+        'mobile_fallback_active' => ['sources' => ['screen'], 'incident' => false],
+        'heartbeat_lost' => ['sources' => ['sidecam'], 'incident' => true],
+        'audio_stopped' => ['sources' => ['audio'], 'incident' => true],
+        'focus_lost' => ['sources' => ['focus'], 'incident' => true],
+        'focus_restored' => ['sources' => ['focus'], 'incident' => false],
+        'clipboard_blocked' => ['sources' => ['clipboard'], 'incident' => true],
+        'translate_detected' => ['sources' => ['translate'], 'incident' => true],
+        'translate_restored' => ['sources' => ['translate'], 'incident' => false],
+        'source_restored' => ['sources' => ['webcam', 'screen', 'sidecam', 'audio'], 'incident' => false],
+    ];
 
     /**
      * Generates a cryptographically secure 256-bit hex pairing token.
@@ -94,20 +143,20 @@ class session_manager {
     }
 
     /**
-     * Builds the cookieless mobile pairing URL for a plaintext token, preserving the active Moodle UI language.
+     * Builds the cookieless mobile pairing URL with the plaintext token in the URL fragment so it never hits HTTP GET logs.
      *
      * @param string $rawtoken Plaintext 64-char hex token.
      * @param string|null $lang Optional Moodle language code; defaults to current_language().
      * @return string Absolute URL to mobile.php.
      */
     public static function build_mobile_url(string $rawtoken, ?string $lang = null): string {
-        $params = ['t' => $rawtoken];
+        $params = [];
         $resolvedlang = ($lang !== null && $lang !== '') ? $lang : (function_exists('current_language') ? current_language() : '');
         $resolvedlang = clean_param((string) $resolvedlang, PARAM_LANG);
         if ($resolvedlang !== '') {
             $params['lang'] = $resolvedlang;
         }
-        $url = new \moodle_url('/mod/quiz/accessrule/triview/mobile.php', $params);
+        $url = new \moodle_url('/mod/quiz/accessrule/triview/mobile.php', $params, 't=' . $rawtoken);
         return $url->out(false);
     }
 
@@ -183,6 +232,8 @@ class session_manager {
             $record->mobileusers = $record->mobileusers ?? null;
             $record->reqfocus = isset($record->reqfocus) ? (int) $record->reqfocus : 1;
             $record->reqclipboard = isset($record->reqclipboard) ? (int) $record->reqclipboard : 1;
+            $record->reqantiscreenshot = isset($record->reqantiscreenshot) ? (int) $record->reqantiscreenshot : 1;
+            $record->reqwatermark = isset($record->reqwatermark) ? (int) $record->reqwatermark : 1;
             $record->reqnotranslate = isset($record->reqnotranslate) ? (int) $record->reqnotranslate : 1;
             return $record;
         }
@@ -201,6 +252,8 @@ class session_manager {
             'mobileusers' => null,
             'reqfocus' => 1,
             'reqclipboard' => 1,
+            'reqantiscreenshot' => 1,
+            'reqwatermark' => 1,
             'reqnotranslate' => 1,
             'retentiondays' => 30,
             'timemodified' => 0,
@@ -243,53 +296,58 @@ class session_manager {
     }
 
     /**
-     * Stores an extra valid SHA-256 token hash in the session's grace list so an already-open mobile tab can auto-reconnect.
+     * Stores an extra valid SHA-256 token hash in quizaccess_triview_tok so an already-open mobile tab can auto-reconnect.
      *
      * @param int $sessionid Session ID.
      * @param int $userid Student user ID.
      * @param string $tokenhash 64-character SHA-256 hex digest to retain.
+     * @param int|null $now Optional reference Unix timestamp.
      * @return void
      */
-    public static function add_grace_token(int $sessionid, int $userid, string $tokenhash): void {
+    public static function add_grace_token(int $sessionid, int $userid, string $tokenhash, ?int $now = null): void {
         global $DB;
 
         if ($sessionid <= 0 || $userid <= 0 || !self::is_valid_token_format($tokenhash)) {
             return;
         }
 
-        $prefname = self::GRACE_TOKEN_PREF_PREFIX . $sessionid;
-        $existing = $DB->get_record('user_preferences', [
-            'userid' => $userid,
-            'name' => $prefname,
-        ]);
+        $now = $now ?? time();
+        $expires = $now + self::GRACE_TOKEN_TTL_SECONDS;
 
-        $hashes = [];
-        if ($existing && !empty($existing->value)) {
-            $decoded = json_decode((string) $existing->value, true);
-            if (is_array($decoded)) {
-                foreach ($decoded as $item) {
-                    if (is_string($item) && self::is_valid_token_format($item) && $item !== $tokenhash) {
-                        $hashes[] = $item;
-                    }
-                }
-            }
-        }
+        $DB->delete_records_select(
+            'quizaccess_triview_tok',
+            'sessionid = :sessionid AND timeexpires <= :now',
+            ['sessionid' => $sessionid, 'now' => $now]
+        );
 
-        array_unshift($hashes, $tokenhash);
-        $hashes = array_slice($hashes, 0, self::MAX_GRACE_TOKENS);
-        $encoded = json_encode($hashes);
-
+        $existing = $DB->get_record('quizaccess_triview_tok', ['tokenhash' => $tokenhash]);
         if ($existing) {
-            $DB->update_record('user_preferences', (object) [
+            $DB->update_record('quizaccess_triview_tok', (object) [
                 'id' => (int) $existing->id,
-                'value' => $encoded,
+                'sessionid' => $sessionid,
+                'userid' => $userid,
+                'timecreated' => $now,
+                'timeexpires' => $expires,
             ]);
         } else {
-            $DB->insert_record('user_preferences', (object) [
+            $DB->insert_record('quizaccess_triview_tok', (object) [
+                'sessionid' => $sessionid,
                 'userid' => $userid,
-                'name' => $prefname,
-                'value' => $encoded,
+                'tokenhash' => $tokenhash,
+                'timecreated' => $now,
+                'timeexpires' => $expires,
             ]);
+        }
+
+        $rows = $DB->get_records(
+            'quizaccess_triview_tok',
+            ['sessionid' => $sessionid],
+            'timecreated DESC, id DESC',
+            'id'
+        );
+        if (count($rows) > self::MAX_GRACE_TOKENS) {
+            $excess = array_slice(array_keys($rows), self::MAX_GRACE_TOKENS);
+            $DB->delete_records_list('quizaccess_triview_tok', 'id', $excess);
         }
     }
 
@@ -307,11 +365,36 @@ class session_manager {
             return;
         }
 
-        $params = ['name' => self::GRACE_TOKEN_PREF_PREFIX . $sessionid];
+        $params = ['sessionid' => $sessionid];
         if ($userid !== null && $userid > 0) {
             $params['userid'] = $userid;
         }
-        $DB->delete_records('user_preferences', $params);
+        $DB->delete_records('quizaccess_triview_tok', $params);
+    }
+
+    /**
+     * Purges all expired short-lived grace token rows from quizaccess_triview_tok.
+     *
+     * @param int|null $now Reference Unix timestamp.
+     * @return int Number of purged grace token rows.
+     */
+    public static function purge_expired_grace_tokens(?int $now = null): int {
+        global $DB;
+
+        $now = $now ?? time();
+        $count = (int) $DB->count_records_select(
+            'quizaccess_triview_tok',
+            'timeexpires <= :now',
+            ['now' => $now]
+        );
+        if ($count > 0) {
+            $DB->delete_records_select(
+                'quizaccess_triview_tok',
+                'timeexpires <= :now',
+                ['now' => $now]
+            );
+        }
+        return $count;
     }
 
     /**
@@ -328,6 +411,8 @@ class session_manager {
             return;
         }
 
+        $DB->delete_records('quizaccess_triview_tok', ['tokenhash' => $activehash]);
+
         if (!empty($session->tokenhash) && self::is_valid_token_format((string) $session->tokenhash)) {
             self::add_grace_token((int) $session->id, (int) $session->userid, (string) $session->tokenhash);
         }
@@ -341,7 +426,60 @@ class session_manager {
     }
 
     /**
-     * Authenticates and loads a session from its plaintext pairing token via SHA-256 lookup.
+     * Rotates the session to a fresh exclusive mobile token and revokes all prior/grace tokens.
+     *
+     * Ensures that at most one mobile device/tab can remain connected to a proctoring session at a time.
+     *
+     * @param \stdClass $session Session record (updated in-place).
+     * @param int $now Reference Unix timestamp.
+     * @param string|null $newstatus Optional status value to set alongside rotation.
+     * @param bool $markpaired Whether to mark mobilepaired = 1 and refresh lastheartbeat = $now.
+     * @return string Newly generated plaintext 64-character hex token for the winning mobile client.
+     */
+    public static function rotate_exclusive_mobile_token(
+        \stdClass $session,
+        int $now,
+        ?string $newstatus = null,
+        bool $markpaired = false
+    ): string {
+        global $DB;
+
+        $rawtoken = self::generate_raw_token();
+        $tokenhash = self::hash_token($rawtoken);
+
+        $update = (object) [
+            'id' => (int) $session->id,
+            'tokenhash' => $tokenhash,
+            'timemodified' => $now,
+        ];
+        if ($markpaired) {
+            $update->mobilepaired = 1;
+            $update->lastheartbeat = $now;
+        }
+        if ($newstatus !== null) {
+            $update->status = $newstatus;
+        }
+
+        $transaction = $DB->start_delegated_transaction();
+        self::clear_grace_tokens((int) $session->id, (int) $session->userid);
+        $DB->update_record('quizaccess_triview_ses', $update);
+        $transaction->allow_commit();
+
+        $session->tokenhash = $tokenhash;
+        $session->timemodified = $now;
+        if ($markpaired) {
+            $session->mobilepaired = 1;
+            $session->lastheartbeat = $now;
+        }
+        if ($newstatus !== null) {
+            $session->status = $newstatus;
+        }
+
+        return $rawtoken;
+    }
+
+    /**
+     * Authenticates and loads a session from its plaintext pairing token via indexed SHA-256 lookup.
      *
      * @param string $rawtoken Plaintext 64-char hex token.
      * @return \stdClass|null Matching session record or null.
@@ -360,42 +498,21 @@ class session_manager {
             return $direct;
         }
 
-        // Fallback lookup for an already-open mobile tab whose token was rotated while backgrounded.
-        $prefix = $DB->sql_like_escape(self::GRACE_TOKEN_PREF_PREFIX) . '%';
-        $prefs = $DB->get_records_select(
-            'user_preferences',
-            $DB->sql_like('name', ':prefix', true, true, false),
-            ['prefix' => $prefix]
-        );
-        if (empty($prefs)) {
+        // Indexed O(1) fallback lookup for an already-open mobile tab whose token was recently rotated.
+        $grace = $DB->get_record('quizaccess_triview_tok', ['tokenhash' => $hash]);
+        if (!$grace) {
             return null;
         }
 
-        $prefixlen = strlen(self::GRACE_TOKEN_PREF_PREFIX);
         $now = time();
-        foreach ($prefs as $pref) {
-            $hashes = json_decode((string) $pref->value, true);
-            if (!is_array($hashes)) {
-                continue;
-            }
-            $matched = false;
-            foreach ($hashes as $candidate) {
-                if (is_string($candidate) && strlen($candidate) === 64 && hash_equals($candidate, $hash)) {
-                    $matched = true;
-                    break;
-                }
-            }
-            if (!$matched) {
-                continue;
-            }
-            $sid = (int) substr((string) $pref->name, $prefixlen);
-            if ($sid <= 0) {
-                continue;
-            }
-            $session = self::get_session_by_id($sid);
-            if ($session && (int) $session->userid === (int) $pref->userid && !self::is_session_expired($session, $now)) {
-                return $session;
-            }
+        if ((int) $grace->timeexpires <= $now) {
+            $DB->delete_records('quizaccess_triview_tok', ['id' => (int) $grace->id]);
+            return null;
+        }
+
+        $session = self::get_session_by_id((int) $grace->sessionid);
+        if ($session && (int) $session->userid === (int) $grace->userid && !self::is_session_expired($session, $now)) {
+            return $session;
         }
 
         return null;
@@ -430,6 +547,124 @@ class session_manager {
         return ((int) ($session->mobilepaired ?? 0) === 1) &&
             $last > 0 &&
             ($now - $last) <= self::HEARTBEAT_TIMEOUT_SECONDS;
+    }
+
+    /**
+     * Checks whether the student's desktop exam or preflight page is actively present.
+     *
+     * @param \stdClass $session Session record.
+     * @param int|null $now Reference Unix timestamp.
+     * @return bool True if desktop presence has not expired.
+     */
+    public static function is_pc_active(\stdClass $session, ?int $now = null): bool {
+        $now = $now ?? time();
+        return ((int) ($session->pcactiveuntil ?? 0)) > $now;
+    }
+
+    /**
+     * Refreshes the desktop presence window on the session, throttling DB writes during frequent polls.
+     *
+     * @param \stdClass $session Session record (updated in-place when written).
+     * @param int $ttlseconds Desired presence duration in seconds from now.
+     * @param bool $force Bypass throttling and always extend to $now + $ttlseconds.
+     * @param int|null $now Reference Unix timestamp.
+     * @return void
+     */
+    public static function touch_pc_presence(
+        \stdClass $session,
+        int $ttlseconds = self::PC_HEARTBEAT_TIMEOUT_SECONDS,
+        bool $force = false,
+        ?int $now = null
+    ): void {
+        global $DB;
+
+        if (empty($session->id)) {
+            return;
+        }
+
+        $now = $now ?? time();
+        $currentuntil = (int) ($session->pcactiveuntil ?? 0);
+        $targetuntil = $now + max(1, $ttlseconds);
+
+        if (!$force && $currentuntil > ($now + self::PC_REFRESH_THRESHOLD_SECONDS)) {
+            return;
+        }
+
+        $DB->update_record('quizaccess_triview_ses', (object) [
+            'id' => (int) $session->id,
+            'pcactiveuntil' => $targetuntil,
+            'timemodified' => $now,
+        ]);
+        $session->pcactiveuntil = $targetuntil;
+        $session->timemodified = $now;
+    }
+
+    /**
+     * Marks the desktop page as leaving either immediately (explicit exit/cancel) or after a short reload grace window.
+     *
+     * @param \stdClass $session Session record (updated in-place).
+     * @param bool $immediate True on explicit exit/cancel to immediately clear pcactiveuntil and mobilepaired.
+     * @param int|null $now Reference Unix timestamp.
+     * @return void
+     */
+    public static function mark_pc_leaving(\stdClass $session, bool $immediate = false, ?int $now = null): void {
+        global $DB;
+
+        if (empty($session->id) || self::is_session_expired($session, $now)) {
+            return;
+        }
+
+        $now = $now ?? time();
+        if ($immediate) {
+            $DB->update_record('quizaccess_triview_ses', (object) [
+                'id' => (int) $session->id,
+                'pcactiveuntil' => 0,
+                'mobilepaired' => 0,
+                'timemodified' => $now,
+            ]);
+            $session->pcactiveuntil = 0;
+            $session->mobilepaired = 0;
+            $session->timemodified = $now;
+            return;
+        }
+
+        $currentuntil = (int) ($session->pcactiveuntil ?? 0);
+        $graceuntil = $now + self::PC_LEAVE_GRACE_SECONDS;
+        if ($currentuntil <= $graceuntil) {
+            return;
+        }
+
+        $DB->update_record('quizaccess_triview_ses', (object) [
+            'id' => (int) $session->id,
+            'pcactiveuntil' => $graceuntil,
+            'timemodified' => $now,
+        ]);
+        $session->pcactiveuntil = $graceuntil;
+        $session->timemodified = $now;
+    }
+
+    /**
+     * Clears mobilepaired without expiring the session so the side camera remains in standby until the student resumes.
+     *
+     * @param \stdClass $session Session record (updated in-place).
+     * @param int|null $now Reference Unix timestamp.
+     * @return void
+     */
+    public static function suspend_mobile_for_pc_absence(\stdClass $session, ?int $now = null): void {
+        global $DB;
+
+        if (empty($session->id) || (int) ($session->mobilepaired ?? 0) === 0) {
+            return;
+        }
+
+        $now = $now ?? time();
+        $DB->update_record('quizaccess_triview_ses', (object) [
+            'id' => (int) $session->id,
+            'mobilepaired' => 0,
+            'timemodified' => $now,
+        ]);
+        $session->mobilepaired = 0;
+        $session->timemodified = $now;
     }
 
     /**
@@ -547,6 +782,10 @@ class session_manager {
                 $existing->isfallbackmobile = 1;
                 $dirty = true;
             }
+            if (((int) ($existing->pcactiveuntil ?? 0)) <= ($now + self::PC_REFRESH_THRESHOLD_SECONDS)) {
+                $existing->pcactiveuntil = $now + self::PC_HEARTBEAT_TIMEOUT_SECONDS;
+                $dirty = true;
+            }
             if ($dirty) {
                 $existing->timemodified = $now;
                 $DB->update_record('quizaccess_triview_ses', $existing);
@@ -591,6 +830,7 @@ class session_manager {
             $existing->mobilepaired = 0;
             $existing->isfallbackmobile = ($allowfallback || !empty($existing->isfallbackmobile)) ? 1 : 0;
             $existing->lastheartbeat = 0;
+            $existing->pcactiveuntil = $now + self::PC_HEARTBEAT_TIMEOUT_SECONDS;
             $existing->consenttime = $consenttime;
             $existing->timemodified = $now;
             $DB->update_record('quizaccess_triview_ses', $existing);
@@ -626,6 +866,7 @@ class session_manager {
             'mobilepaired' => 0,
             'isfallbackmobile' => $allowfallback ? 1 : 0,
             'lastheartbeat' => 0,
+            'pcactiveuntil' => $now + self::PC_HEARTBEAT_TIMEOUT_SECONDS,
             'status' => self::STATUS_PREFLIGHT,
             'consenttime' => $consenttime,
             'timecreated' => $now,
@@ -749,19 +990,22 @@ class session_manager {
                 $consenttime = $now;
             }
             $isfallbackmobile = (!empty($attemptsession->isfallbackmobile) || !empty($pairedsession->isfallbackmobile)) ? 1 : 0;
-            $shouldrefreshhb = ((int) $pairedsession->mobilepaired === 1) && (
-                ((int) $pairedsession->id === $preferredsessionid) ||
-                ((int) $pairedsession->lastheartbeat > 0 && ($now - (int) $pairedsession->lastheartbeat) <= 60)
-            );
+            $shouldrefreshhb = ((int) $pairedsession->mobilepaired === 1) &&
+                (self::is_pc_active($pairedsession, $now) || self::is_heartbeat_fresh($pairedsession, $now)) && (
+                    ((int) $pairedsession->id === $preferredsessionid) ||
+                    ((int) $pairedsession->lastheartbeat > 0 && ($now - (int) $pairedsession->lastheartbeat) <= 60)
+                );
 
             if (!$attempthascaptures) {
                 $transaction = $DB->start_delegated_transaction();
+                self::clear_grace_tokens((int) $attemptsession->id, $userid);
                 $DB->delete_records('quizaccess_triview_ses', ['id' => (int) $attemptsession->id]);
                 $pairedsession->attemptid = $attemptid;
                 $pairedsession->status = self::STATUS_ACTIVE;
                 $pairedsession->consenttime = $consenttime;
                 $pairedsession->tokenexpires = $minexpiry;
                 $pairedsession->isfallbackmobile = $isfallbackmobile;
+                $pairedsession->pcactiveuntil = $now + self::PC_SETUP_GRACE_SECONDS;
                 if ($shouldrefreshhb) {
                     $pairedsession->lastheartbeat = $now;
                 }
@@ -776,7 +1020,6 @@ class session_manager {
                 );
                 $transaction->allow_commit();
 
-                self::clear_grace_tokens((int) $attemptsession->id, $userid);
                 return $pairedsession;
             }
 
@@ -817,26 +1060,7 @@ class session_manager {
                 }
             }
 
-            $prefname = self::GRACE_TOKEN_PREF_PREFIX . (int) $pairedsession->id;
-            $pairedpref = $DB->get_record('user_preferences', [
-                'userid' => $userid,
-                'name' => $prefname,
-            ]);
-            $pairedgracehashes = [];
-            if ($pairedpref && !empty($pairedpref->value)) {
-                $decoded = json_decode((string) $pairedpref->value, true);
-                if (is_array($decoded)) {
-                    $pairedgracehashes = $decoded;
-                }
-            }
-            if (!empty($attemptsession->tokenhash) && self::is_valid_token_format((string) $attemptsession->tokenhash)) {
-                self::add_grace_token((int) $attemptsession->id, $userid, (string) $attemptsession->tokenhash);
-            }
-            foreach (array_reverse($pairedgracehashes) as $gracehash) {
-                if (is_string($gracehash) && self::is_valid_token_format($gracehash)) {
-                    self::add_grace_token((int) $attemptsession->id, $userid, $gracehash);
-                }
-            }
+            $oldattempttokenhash = (string) ($attemptsession->tokenhash ?? '');
 
             $transaction = $DB->start_delegated_transaction();
             foreach ($fileidmap as $oldfileid => $newfileid) {
@@ -857,6 +1081,14 @@ class session_manager {
                     'sourceid' => (int) $pairedsession->id,
                 ]
             );
+            $DB->set_field(
+                'quizaccess_triview_tok',
+                'sessionid',
+                (int) $attemptsession->id,
+                ['sessionid' => (int) $pairedsession->id, 'userid' => $userid]
+            );
+            self::clear_grace_tokens((int) $pairedsession->id);
+            $DB->delete_records('quizaccess_triview_tok', ['tokenhash' => (string) $pairedsession->tokenhash]);
             $DB->delete_records('quizaccess_triview_ses', ['id' => (int) $pairedsession->id]);
 
             $attemptsession->tokenhash = $pairedsession->tokenhash;
@@ -865,6 +1097,7 @@ class session_manager {
             $attemptsession->lastheartbeat = $shouldrefreshhb
                 ? $now
                 : max((int) $attemptsession->lastheartbeat, (int) $pairedsession->lastheartbeat);
+            $attemptsession->pcactiveuntil = $now + self::PC_SETUP_GRACE_SECONDS;
             $attemptsession->consenttime = $consenttime;
             $attemptsession->isfallbackmobile = $isfallbackmobile;
             $attemptsession->status = self::STATUS_ACTIVE;
@@ -872,8 +1105,14 @@ class session_manager {
             $DB->update_record('quizaccess_triview_ses', $attemptsession);
             $transaction->allow_commit();
 
+            if (
+                (int) $pairedsession->mobilepaired !== 1 &&
+                $oldattempttokenhash !== '' &&
+                self::is_valid_token_format($oldattempttokenhash)
+            ) {
+                self::add_grace_token((int) $attemptsession->id, $userid, $oldattempttokenhash, $now);
+            }
             $fs->delete_area_files($context->id, 'quizaccess_triview', 'captures', (int) $pairedsession->id);
-            self::clear_grace_tokens((int) $pairedsession->id, $userid);
 
             return $attemptsession;
         }
@@ -883,10 +1122,11 @@ class session_manager {
         }
 
         if ($attemptsession) {
-            $shouldrefreshhb = ((int) $attemptsession->mobilepaired === 1) && (
-                ((int) $attemptsession->id === $preferredsessionid) ||
-                ((int) $attemptsession->lastheartbeat > 0 && ($now - (int) $attemptsession->lastheartbeat) <= 60)
-            );
+            $shouldrefreshhb = ((int) $attemptsession->mobilepaired === 1) &&
+                self::is_pc_active($attemptsession, $now) && (
+                    ((int) $attemptsession->id === $preferredsessionid) ||
+                    ((int) $attemptsession->lastheartbeat > 0 && ($now - (int) $attemptsession->lastheartbeat) <= 60)
+                );
             if ($shouldrefreshhb) {
                 $minexpiry = max((int) $attemptsession->tokenexpires, self::compute_token_expiry($quizid, $now));
                 $attemptsession->lastheartbeat = $now;
@@ -953,19 +1193,22 @@ class session_manager {
         }
 
         $now = time();
+        $waspcactiveorfresh = self::is_pc_active($session, $now) || self::is_heartbeat_fresh($session, $now);
         $session->attemptid = $attemptid;
         $session->status = self::STATUS_ACTIVE;
         if ((int) $session->consenttime <= 0) {
             $session->consenttime = $now;
         }
         if (
-            (int) $session->mobilepaired === 1 && (
+            (int) $session->mobilepaired === 1 &&
+            $waspcactiveorfresh && (
                 (int) $session->id === $sessionid ||
                 ((int) $session->lastheartbeat > 0 && ($now - (int) $session->lastheartbeat) <= 60)
             )
         ) {
             $session->lastheartbeat = $now;
         }
+        $session->pcactiveuntil = $now + self::PC_SETUP_GRACE_SECONDS;
         $session->tokenexpires = max((int) $session->tokenexpires, self::compute_token_expiry($quizid, $now));
         $session->timemodified = $now;
         $DB->update_record('quizaccess_triview_ses', $session);
@@ -1048,12 +1291,281 @@ class session_manager {
     }
 
     /**
-     * Checks whether a given attempt has an existing active/paused session in the database.
+     * Synchronizes session status with the linked Moodle quiz attempt, closing the session when the attempt is no longer active.
+     *
+     * @param \stdClass $session Session record (updated in-place when closed).
+     * @param int|null $now Optional reference Unix timestamp.
+     * @return bool True if the session has no linked attempt yet or the linked attempt is still in progress.
+     */
+    public static function sync_session_with_attempt(\stdClass $session, ?int $now = null): bool {
+        global $DB;
+
+        if (empty($session->attemptid)) {
+            return true;
+        }
+
+        $state = $DB->get_field('quiz_attempts', 'state', [
+            'id' => (int) $session->attemptid,
+            'quiz' => (int) $session->quizid,
+            'userid' => (int) $session->userid,
+        ]);
+        if ($state === 'inprogress') {
+            return true;
+        }
+
+        $now = $now ?? time();
+        if ($session->status !== self::STATUS_FINISHED) {
+            $DB->update_record('quizaccess_triview_ses', (object) [
+                'id' => (int) $session->id,
+                'status' => self::STATUS_FINISHED,
+                'timemodified' => $now,
+            ]);
+            $session->status = self::STATUS_FINISHED;
+            $session->timemodified = $now;
+        }
+        self::clear_grace_tokens((int) $session->id, (int) $session->userid);
+        return false;
+    }
+
+    /**
+     * Checks whether a session has at least one stored side-camera image capture file.
+     *
+     * @param int $sessionid Session ID.
+     * @return bool True if at least one sidecam capture with a stored file exists.
+     */
+    public static function has_sidecam_image_capture(int $sessionid): bool {
+        global $DB;
+
+        if ($sessionid <= 0) {
+            return false;
+        }
+
+        return $DB->record_exists_select(
+            'quizaccess_triview_cap',
+            'sessionid = :sessionid AND sourcetype = :sourcetype AND fileid IS NOT NULL',
+            ['sessionid' => $sessionid, 'sourcetype' => 'sidecam']
+        );
+    }
+
+    /**
+     * Resolves student user IDs accessible to a viewer under Moodle SEPARATEGROUPS rules.
+     *
+     * Returns null when no group restriction applies (non-separate mode or user has accessallgroups).
+     *
+     * @param \stdClass $course Course record.
+     * @param \stdClass|\cm_info $cm Course module record or cm_info.
+     * @param \context_module $context Quiz module context.
+     * @param int $viewerid Viewer user ID (defaults to current $USER).
+     * @return int[]|null Null when unrestricted, or array of permitted user IDs.
+     */
+    public static function get_accessible_group_user_ids(
+        \stdClass $course,
+        $cm,
+        \context_module $context,
+        int $viewerid = 0
+    ): ?array {
+        global $DB, $USER;
+
+        $uid = $viewerid > 0 ? $viewerid : (int) $USER->id;
+        if (groups_get_activity_groupmode($cm, $course) !== SEPARATEGROUPS) {
+            return null;
+        }
+        if (has_capability('moodle/site:accessallgroups', $context, $uid)) {
+            return null;
+        }
+
+        $groupingid = !empty($cm->groupingid) ? (int) $cm->groupingid : 0;
+        $groups = groups_get_all_groups((int) $course->id, $uid, $groupingid, 'g.id');
+        if (empty($groups)) {
+            return [];
+        }
+
+        $groupids = array_map('intval', array_keys($groups));
+        [$insql, $inparams] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'accgrp');
+        $userids = $DB->get_fieldset_sql(
+            "SELECT DISTINCT gm.userid
+               FROM {groups_members} gm
+              WHERE gm.groupid {$insql}",
+            $inparams
+        );
+
+        return array_values(array_unique(array_map('intval', $userids)));
+    }
+
+    /**
+     * Checks whether the viewer is allowed to access proctoring data for a target student under group mode rules.
+     *
+     * @param \stdClass $course Course record.
+     * @param \stdClass|\cm_info $cm Course module record or cm_info.
+     * @param \context_module $context Quiz module context.
+     * @param int $targetuserid Monitored student user ID.
+     * @param int $viewerid Viewer user ID (defaults to current $USER).
+     * @return bool True if accessible.
+     */
+    public static function can_viewer_access_user(
+        \stdClass $course,
+        $cm,
+        \context_module $context,
+        int $targetuserid,
+        int $viewerid = 0
+    ): bool {
+        if ($targetuserid <= 0) {
+            return false;
+        }
+
+        $allowed = self::get_accessible_group_user_ids($course, $cm, $context, $viewerid);
+        if ($allowed === null) {
+            return true;
+        }
+
+        return in_array($targetuserid, $allowed, true);
+    }
+
+    /**
+     * Consumes one token from a MUC-backed fixed-window rate limiter bucket.
+     *
+     * @param string $bucket Unique bucket identifier.
+     * @param int $maxhits Maximum hits allowed within the window.
+     * @param int $windowseconds Window duration in seconds.
+     * @return bool True if within limit, false if rate-limited.
+     */
+    public static function consume_rate_limit(string $bucket, int $maxhits, int $windowseconds): bool {
+        if ($maxhits <= 0 || $windowseconds <= 0) {
+            return false;
+        }
+
+        $now = time();
+        $key = preg_replace('/[^a-zA-Z0-9_]/', '_', $bucket);
+        try {
+            $cache = \cache::make('quizaccess_triview', 'ratelimit');
+            $entry = $cache->get($key);
+            if (!is_array($entry) || empty($entry['reset']) || (int) $entry['reset'] <= $now) {
+                $cache->set($key, ['count' => 1, 'reset' => $now + $windowseconds]);
+                return true;
+            }
+            $count = (int) ($entry['count'] ?? 0) + 1;
+            if ($count > $maxhits) {
+                return false;
+            }
+            $entry['count'] = $count;
+            $cache->set($key, $entry);
+            return true;
+        } catch (\Throwable $e) {
+            return true;
+        }
+    }
+
+    /**
+     * Checks whether a MUC-backed rate limiter bucket has reached its maximum threshold without incrementing it.
+     *
+     * @param string $bucket Unique bucket identifier.
+     * @param int $maxhits Maximum hits allowed within the current window.
+     * @return bool True if currently rate-limited.
+     */
+    public static function is_rate_limited(string $bucket, int $maxhits): bool {
+        if ($maxhits <= 0) {
+            return true;
+        }
+
+        $now = time();
+        $key = preg_replace('/[^a-zA-Z0-9_]/', '_', $bucket);
+        try {
+            $cache = \cache::make('quizaccess_triview', 'ratelimit');
+            $entry = $cache->get($key);
+            if (!is_array($entry) || empty($entry['reset']) || (int) $entry['reset'] <= $now) {
+                return false;
+            }
+            return ((int) ($entry['count'] ?? 0)) >= $maxhits;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * Enforces per-session capture quotas and per-source upload rate limits.
+     *
+     * @param \stdClass $session Session record.
+     * @param \stdClass $cfg Quiz TriView configuration.
+     * @param string $sourcetype Source type (webcam, sidecam, screen, audio, focus).
+     * @param bool $isincident Whether the capture is triggered by an incident.
+     * @param bool $ispairtest Whether the capture is an initial/reconnection pairing test.
+     * @return string|null Error key ('rate_limited' or 'quota_exceeded') or null if allowed.
+     */
+    public static function check_capture_rate_and_quota(
+        \stdClass $session,
+        \stdClass $cfg,
+        string $sourcetype,
+        bool $isincident = false,
+        bool $ispairtest = false
+    ): ?string {
+        global $DB;
+
+        $sessionid = (int) $session->id;
+        $totalcaps = (int) $DB->count_records('quizaccess_triview_cap', ['sessionid' => $sessionid]);
+        if ($totalcaps >= self::MAX_CAPTURES_PER_SESSION) {
+            return 'quota_exceeded';
+        }
+
+        if ($session->status === self::STATUS_PREFLIGHT) {
+            if ($totalcaps >= self::MAX_PREFLIGHT_CAPTURES_PER_SESSION) {
+                return 'quota_exceeded';
+            }
+            if ($ispairtest && !self::consume_rate_limit('cap_pair_' . $sessionid, 5, 60)) {
+                return 'rate_limited';
+            }
+            return null;
+        }
+
+        if ($sourcetype === 'audio') {
+            $audiocount = (int) $DB->count_records('quizaccess_triview_cap', [
+                'sessionid' => $sessionid,
+                'sourcetype' => 'audio',
+            ]);
+            if ($audiocount >= self::MAX_AUDIO_CLIPS_PER_SESSION) {
+                return 'quota_exceeded';
+            }
+            if (!self::consume_rate_limit('cap_audio_' . $sessionid, 1, self::AUDIO_MIN_INTERVAL_SECONDS)) {
+                return 'rate_limited';
+            }
+            return null;
+        }
+
+        if ($isincident) {
+            if (
+                !self::consume_rate_limit(
+                    'cap_inc_' . $sessionid . '_' . $sourcetype,
+                    1,
+                    self::INCIDENT_CAPTURE_MIN_INTERVAL_SECONDS
+                )
+            ) {
+                return 'rate_limited';
+            }
+            return null;
+        }
+
+        if ($ispairtest) {
+            if (!self::consume_rate_limit('cap_pair_' . $sessionid, 5, 60)) {
+                return 'rate_limited';
+            }
+            return null;
+        }
+
+        $interval = max(10, (int) ($cfg->shotinterval ?? 30));
+        $minwindow = max(3, (int) floor($interval * 0.4));
+        if (!self::consume_rate_limit('cap_rut_' . $sessionid . '_' . $sourcetype, 1, $minwindow)) {
+            return 'rate_limited';
+        }
+
+        return null;
+    }
+
+    /**
+     * Checks whether a given attempt has an existing active/paused consenting session for an in-progress attempt.
      *
      * @param int $quizid Quiz ID.
      * @param int $userid User ID.
      * @param int $attemptid Attempt ID.
-     * @return bool True if an open session is bound to the attempt.
+     * @return bool True if an open consenting session is bound to the active attempt.
      */
     public static function has_active_session_for_attempt(int $quizid, int $userid, int $attemptid): bool {
         global $DB;
@@ -1062,10 +1574,19 @@ class session_manager {
             return false;
         }
 
-        return $DB->record_exists_select(
-            'quizaccess_triview_ses',
-            'quizid = :quizid AND userid = :userid AND attemptid = :attemptid
-             AND status IN (:stact, :stpause) AND tokenexpires > :now',
+        return $DB->record_exists_sql(
+            "SELECT 1
+               FROM {quizaccess_triview_ses} s
+               JOIN {quiz_attempts} qa ON qa.id = s.attemptid
+              WHERE s.quizid = :quizid
+                AND s.userid = :userid
+                AND s.attemptid = :attemptid
+                AND s.status IN (:stact, :stpause)
+                AND s.consenttime > 0
+                AND s.tokenexpires > :now
+                AND qa.quiz = :qaquiz
+                AND qa.userid = :qauserid
+                AND qa.state = :stinprogress",
             [
                 'quizid' => $quizid,
                 'userid' => $userid,
@@ -1073,6 +1594,9 @@ class session_manager {
                 'stact' => self::STATUS_ACTIVE,
                 'stpause' => self::STATUS_PAUSED,
                 'now' => time(),
+                'qaquiz' => $quizid,
+                'qauserid' => $userid,
+                'stinprogress' => 'inprogress',
             ]
         );
     }
@@ -1115,7 +1639,7 @@ class session_manager {
      * @return string|null Decoded binary bytes or null if invalid.
      */
     public static function decode_webp_base64(string $imagedata): ?string {
-        return self::decode_media_base64($imagedata, 'image');
+        return self::decode_media_base64($imagedata, 'image', self::MAX_IMAGE_BYTES);
     }
 
     /**
@@ -1125,51 +1649,57 @@ class session_manager {
      * @return string|null Decoded binary bytes or null if invalid.
      */
     public static function decode_audio_base64(string $audiodata): ?string {
-        $raw = trim($audiodata);
-        if ($raw === '') {
-            return null;
-        }
-        $pos = strpos($raw, 'base64,');
-        if ($pos !== false) {
-            $prefix = strtolower(substr($raw, 0, $pos));
-            if (strpos($prefix, 'data:') === 0 && strpos($prefix, 'data:audio/') !== 0) {
-                return null;
-            }
-            $clean = substr($raw, $pos + 7);
-        } else {
-            $clean = $raw;
-        }
-        $clean = preg_replace('/\s+/', '', $clean);
-        if ($clean === null || $clean === '') {
-            return null;
-        }
-        $decoded = base64_decode($clean, true);
-        return $decoded === false ? null : $decoded;
+        return self::decode_media_base64($audiodata, 'audio', self::MAX_AUDIO_BYTES);
     }
 
     /**
-     * Decodes a base64 or media data-URI payload into raw binary bytes.
+     * Decodes a base64 or media data-URI payload into raw binary bytes with pre-decode length bounding.
      *
      * @param string $payload Base64 data URI or raw base64 payload.
      * @param string $mediatype Expected media prefix ('image' or 'audio').
-     * @return string|null Decoded binary bytes or null if malformed.
+     * @param int $maxbytes Maximum allowed decoded binary byte length.
+     * @return string|null Decoded binary bytes or null if malformed or oversized.
      */
-    private static function decode_media_base64(string $payload, string $mediatype): ?string {
+    private static function decode_media_base64(
+        string $payload,
+        string $mediatype,
+        int $maxbytes = self::MAX_IMAGE_BYTES
+    ): ?string {
         $raw = trim($payload);
         if ($raw === '') {
             return null;
         }
-        $pattern = '#^data:' . preg_quote($mediatype, '#') . '/[a-zA-Z0-9.+-]+(?:;[^,]+)*;base64,#i';
-        $clean = preg_replace($pattern, '', $raw);
+
+        $maxencodedlen = (int) ceil($maxbytes * 4 / 3) + 512;
+        if (strlen($raw) > $maxencodedlen) {
+            return null;
+        }
+
+        $pos = strpos($raw, 'base64,');
+        if ($pos !== false) {
+            $prefix = strtolower(substr($raw, 0, $pos));
+            $expectedprefix = 'data:' . $mediatype . '/';
+            if (strpos($prefix, 'data:') === 0 && strpos($prefix, $expectedprefix) !== 0) {
+                return null;
+            }
+            $pattern = '#^data:' . preg_quote($mediatype, '#') . '/[a-zA-Z0-9.+-]+(?:;[^,]+)*;base64,#i';
+            $clean = preg_replace($pattern, '', $raw);
+        } else {
+            $clean = $raw;
+        }
+
         if ($clean === null) {
             return null;
         }
         $clean = preg_replace('/\s+/', '', $clean);
-        if ($clean === null || $clean === '') {
+        if ($clean === null || $clean === '' || strlen($clean) > $maxencodedlen) {
             return null;
         }
         $decoded = base64_decode($clean, true);
-        return $decoded === false ? null : $decoded;
+        if ($decoded === false || strlen($decoded) > $maxbytes) {
+            return null;
+        }
+        return $decoded;
     }
 
     /**
@@ -1231,20 +1761,56 @@ class session_manager {
             throw new \coding_exception('Invalid sourcetype: ' . $sourcetype);
         }
 
+        if (!isset(self::ALLOWED_INCIDENT_EVENTS[$eventtype])) {
+            throw new \invalid_parameter_exception('Invalid eventtype: ' . $eventtype);
+        }
+        $eventmeta = self::ALLOWED_INCIDENT_EVENTS[$eventtype];
+        if (!in_array($sourcetype, $eventmeta['sources'], true)) {
+            throw new \invalid_parameter_exception('Invalid sourcetype/eventtype combination.');
+        }
+
+        if (!self::consume_rate_limit('inc_' . (int) $session->id, 30, 60)) {
+            throw new \moodle_exception('error_rate_limited', 'quizaccess_triview');
+        }
+        $incidentcount = (int) $DB->count_records_select(
+            'quizaccess_triview_cap',
+            'sessionid = :sessionid AND fileid IS NULL',
+            ['sessionid' => (int) $session->id]
+        );
+        if ($incidentcount >= self::MAX_INCIDENTS_PER_SESSION) {
+            throw new \moodle_exception('error_quota_exceeded', 'quizaccess_triview');
+        }
+
         $now = time();
+        $incidentflag = (bool) $eventmeta['incident'];
         $sessionupdate = (object) [
             'id' => (int) $session->id,
             'timemodified' => $now,
         ];
+
         if ($sourcetype === 'screen' && $eventtype === 'mobile_fallback_active') {
             $cfg = self::get_quiz_config((int) $session->quizid);
-            if (self::can_user_use_mobile_fallback($cfg, (int) $session->userid)) {
-                $incidentflag = false;
-                $session->isfallbackmobile = 1;
-                $sessionupdate->isfallbackmobile = 1;
+            if (!self::can_user_use_mobile_fallback($cfg, (int) $session->userid)) {
+                throw new \invalid_parameter_exception('Mobile fallback is not authorized for this user.');
+            }
+            $session->isfallbackmobile = 1;
+            $sessionupdate->isfallbackmobile = 1;
+        }
+
+        if ($sourcetype === 'sidecam' && $eventtype === 'source_restored') {
+            if ((int) $session->mobilepaired !== 1 || !self::is_heartbeat_fresh($session, $now)) {
+                throw new \moodle_exception('error_mobile_not_paired', 'quizaccess_triview');
             }
         }
-        $cleannotes = trim($eventtype . ($notes !== '' ? ': ' . $notes : ''));
+
+        $rawnotes = trim($notes);
+        if (\core_text::strlen($rawnotes) > self::MAX_NOTES_LENGTH) {
+            $rawnotes = \core_text::substr($rawnotes, 0, self::MAX_NOTES_LENGTH);
+        }
+        $cleannotes = trim($eventtype . ($rawnotes !== '' ? ': ' . $rawnotes : ''));
+        if (\core_text::strlen($cleannotes) > self::MAX_NOTES_LENGTH) {
+            $cleannotes = \core_text::substr($cleannotes, 0, self::MAX_NOTES_LENGTH);
+        }
 
         $cap = (object) [
             'sessionid' => (int) $session->id,
@@ -1345,23 +1911,59 @@ class session_manager {
      */
     public static function detect_audio_format(string $binary): ?array {
         $len = strlen($binary);
-        if ($len < 16 || $len > self::MAX_AUDIO_BYTES) {
+        if ($len < 32 || $len > self::MAX_AUDIO_BYTES) {
             return null;
         }
 
-        // WebM containers begin with the 4-byte EBML header signature.
+        if (class_exists('\finfo')) {
+            $finfo = new \finfo(FILEINFO_MIME_TYPE);
+            $detectedmime = strtolower((string) $finfo->buffer($binary));
+            if (
+                strpos($detectedmime, 'text/') === 0 ||
+                strpos($detectedmime, 'image/svg') === 0 ||
+                in_array($detectedmime, [
+                    'application/xhtml+xml',
+                    'application/javascript',
+                    'application/x-javascript',
+                    'application/x-php',
+                    'application/x-httpd-php',
+                    'application/x-executable',
+                    'application/x-sharedlib',
+                    'application/xml',
+                ], true)
+            ) {
+                return null;
+            }
+        }
+
+        // WebM / Matroska containers begin with the 4-byte EBML header signature and declare webm/matroska DocType.
         if (substr($binary, 0, 4) === "\x1A\x45\xDF\xA3") {
-            return ['extension' => 'webm', 'mimetype' => 'audio/webm'];
+            $head = substr($binary, 0, 64);
+            if (stripos($head, 'webm') !== false || stripos($head, 'matroska') !== false) {
+                return ['extension' => 'webm', 'mimetype' => 'audio/webm'];
+            }
+            return null;
         }
 
-        // ISO Base Media File Format (MP4/M4A) places 'ftyp' at bytes 4..7.
+        // ISO Base Media File Format (MP4/M4A) places 'ftyp' at bytes 4..7 with a bounded box size and audio/mp4 brand.
         if (substr($binary, 4, 4) === 'ftyp') {
-            return ['extension' => 'm4a', 'mimetype' => 'audio/mp4'];
+            $boxinfo = unpack('Nsize', substr($binary, 0, 4));
+            $boxsize = is_array($boxinfo) ? (int) ($boxinfo['size'] ?? 0) : 0;
+            $brand = substr($binary, 8, 4);
+            $allowedbrands = ['M4A ', 'isom', 'iso2', 'iso5', 'iso6', 'mp41', 'mp42', 'dash', 'qt  '];
+            if ($boxsize >= 16 && $boxsize <= min($len, 256) && in_array($brand, $allowedbrands, true)) {
+                return ['extension' => 'm4a', 'mimetype' => 'audio/mp4'];
+            }
+            return null;
         }
 
-        // Ogg Opus/Vorbis containers begin with 'OggS'.
-        if (substr($binary, 0, 4) === 'OggS') {
-            return ['extension' => 'ogg', 'mimetype' => 'audio/ogg'];
+        // Ogg Opus/Vorbis containers begin with 'OggS', version 0, BOS flag, and OpusHead or Vorbis header.
+        if (substr($binary, 0, 4) === 'OggS' && $binary[4] === "\x00" && (ord($binary[5]) & 0x02) !== 0) {
+            $head = substr($binary, 0, 64);
+            if (strpos($head, 'OpusHead') !== false || strpos($head, "\x01vorbis") !== false) {
+                return ['extension' => 'ogg', 'mimetype' => 'audio/ogg'];
+            }
+            return null;
         }
 
         return null;
@@ -1409,6 +2011,16 @@ class session_manager {
             $format = self::detect_image_format($binary);
             if ($format === null) {
                 throw new \coding_exception('Invalid capture image binary format.');
+            }
+        }
+
+        if ($notes !== null) {
+            $notes = trim($notes);
+            if (\core_text::strlen($notes) > self::MAX_NOTES_LENGTH) {
+                $notes = \core_text::substr($notes, 0, self::MAX_NOTES_LENGTH);
+            }
+            if ($notes === '') {
+                $notes = null;
             }
         }
 
@@ -1502,10 +2114,10 @@ class session_manager {
         $fs->delete_area_files($context->id, 'quizaccess_triview', 'captures', $sessionid);
 
         $transaction = $DB->start_delegated_transaction();
+        self::clear_grace_tokens($sessionid, $session ? (int) $session->userid : null);
         $DB->delete_records('quizaccess_triview_cap', ['sessionid' => $sessionid]);
         $DB->delete_records('quizaccess_triview_ses', ['id' => $sessionid]);
         $transaction->allow_commit();
-        self::clear_grace_tokens($sessionid, $session ? (int) $session->userid : null);
     }
 
     /**
@@ -1545,12 +2157,12 @@ class session_manager {
         }
 
         $transaction = $DB->start_delegated_transaction();
-        $DB->delete_records_list('quizaccess_triview_cap', 'sessionid', $sessionids);
-        $DB->delete_records_list('quizaccess_triview_ses', 'id', $sessionids);
-        $transaction->allow_commit();
         foreach ($sessionids as $sid) {
             self::clear_grace_tokens((int) $sid, $userid);
         }
+        $DB->delete_records_list('quizaccess_triview_cap', 'sessionid', $sessionids);
+        $DB->delete_records_list('quizaccess_triview_ses', 'id', $sessionids);
+        $transaction->allow_commit();
     }
 
     /**
@@ -1583,13 +2195,13 @@ class session_manager {
         );
 
         $transaction = $DB->start_delegated_transaction();
+        foreach ($sessionids as $sid) {
+            self::clear_grace_tokens((int) $sid);
+        }
         if (!empty($sessionids)) {
             $DB->delete_records_list('quizaccess_triview_cap', 'sessionid', $sessionids);
         }
         $DB->delete_records('quizaccess_triview_ses', ['quizid' => $quizid]);
         $transaction->allow_commit();
-        foreach ($sessionids as $sid) {
-            self::clear_grace_tokens((int) $sid);
-        }
     }
 }

@@ -55,6 +55,7 @@ class provider implements
                 'isfallbackmobile' => 'privacy:metadata:quizaccess_triview_ses:isfallbackmobile',
                 'lastheartbeat' => 'privacy:metadata:quizaccess_triview_ses:lastheartbeat',
                 'mobilepaired' => 'privacy:metadata:quizaccess_triview_ses:mobilepaired',
+                'pcactiveuntil' => 'privacy:metadata:quizaccess_triview_ses:pcactiveuntil',
                 'quizid' => 'privacy:metadata:quizaccess_triview_ses:quizid',
                 'status' => 'privacy:metadata:quizaccess_triview_ses:status',
                 'timecreated' => 'privacy:metadata:quizaccess_triview_ses:timecreated',
@@ -89,6 +90,18 @@ class provider implements
                 'timemodified' => 'privacy:metadata:quizaccess_triview_cfg:timemodified',
             ],
             'privacy:metadata:quizaccess_triview_cfg'
+        );
+
+        $collection->add_database_table(
+            'quizaccess_triview_tok',
+            [
+                'sessionid' => 'privacy:metadata:quizaccess_triview_tok:sessionid',
+                'userid' => 'privacy:metadata:quizaccess_triview_tok:userid',
+                'tokenhash' => 'privacy:metadata:quizaccess_triview_tok:tokenhash',
+                'timecreated' => 'privacy:metadata:quizaccess_triview_tok:timecreated',
+                'timeexpires' => 'privacy:metadata:quizaccess_triview_tok:timeexpires',
+            ],
+            'privacy:metadata:quizaccess_triview_tok'
         );
 
         $collection->add_subsystem_link('core_files', [], 'privacy:metadata:core_files');

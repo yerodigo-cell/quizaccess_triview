@@ -32,6 +32,13 @@ header('Content-Type: text/html; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 header('Pragma: no-cache');
 header('Referrer-Policy: no-referrer');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+header(
+    "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; " .
+    "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; " .
+    "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+);
 
 $lang = optional_param('lang', '', PARAM_LANG);
 if (!empty($lang) && function_exists('force_current_language')) {
@@ -39,12 +46,26 @@ if (!empty($lang) && function_exists('force_current_language')) {
 }
 
 $token = optional_param('t', '', PARAM_RAW_TRIMMED);
-$session = session_manager::get_session_by_raw_token($token);
+$needsinit = ($token === '');
+$ipbucket = 'invip_' . md5(getremoteaddr());
+$session = null;
 
 $quizname = '';
 $cfg = null;
 $stateerror = '';
 $isfinished = false;
+
+if (!$needsinit) {
+    if (session_manager::is_rate_limited($ipbucket, 40)) {
+        http_response_code(429);
+        $stateerror = get_string('error_rate_limited', 'quizaccess_triview');
+    } else {
+        $session = session_manager::get_session_by_raw_token($token);
+        if (!$session) {
+            session_manager::consume_rate_limit($ipbucket, 40, 60);
+        }
+    }
+}
 
 if ($session && empty($lang)) {
     $userlang = $DB->get_field('user', 'lang', ['id' => (int) $session->userid]);
@@ -53,17 +74,26 @@ if ($session && empty($lang)) {
     }
 }
 
-if (!$session) {
-    $stateerror = get_string('mobile_error_invalid_token', 'quizaccess_triview');
-} else {
-    $quiz = $DB->get_record('quiz', ['id' => (int) $session->quizid], 'id, name');
-    $quizname = $quiz ? format_string($quiz->name) : '';
-    $cfg = session_manager::get_quiz_config((int) $session->quizid);
+if (!$needsinit && $stateerror === '') {
+    if (!$session) {
+        $stateerror = get_string('mobile_error_invalid_token', 'quizaccess_triview');
+    } else {
+        session_manager::sync_session_with_attempt($session);
+        $quiz = $DB->get_record('quiz', ['id' => (int) $session->quizid], 'id, name');
+        if ($quiz) {
+            $cm = get_coursemodule_from_instance('quiz', (int) $quiz->id, 0, false, IGNORE_MISSING);
+            $quizcontext = $cm ? context_module::instance((int) $cm->id, IGNORE_MISSING) : null;
+            $quizname = $quizcontext
+                ? format_string($quiz->name, true, ['context' => $quizcontext])
+                : format_string($quiz->name, true);
+        }
+        $cfg = session_manager::get_quiz_config((int) $session->quizid);
 
-    if ($session->status === session_manager::STATUS_FINISHED) {
-        $isfinished = true;
-    } else if (session_manager::is_session_expired($session)) {
-        $stateerror = get_string('mobile_error_expired', 'quizaccess_triview');
+        if ($session->status === session_manager::STATUS_FINISHED) {
+            $isfinished = true;
+        } else if (empty($cfg->enabled) || session_manager::is_session_expired($session)) {
+            $stateerror = get_string('mobile_error_expired', 'quizaccess_triview');
+        }
     }
 }
 
@@ -81,9 +111,10 @@ $jsurl = (new moodle_url('/mod/quiz/accessrule/triview/mobile/mobile.js', ['v' =
 
 $jsconfig = [
     'token' => $session ? $token : '',
+    'needsInit' => true,
     'apiUrl' => $apiurl,
     'shotInterval' => $cfg ? (int) $cfg->shotinterval : 30,
-    'initialStatus' => $session ? (string) $session->status : 'expired',
+    'initialStatus' => $session ? (string) $session->status : ($needsinit ? 'preflight' : 'expired'),
     'initialPaired' => $session ? ((int) $session->mobilepaired === 1) : false,
     'strings' => [
         'activatePair' => get_string('mobile_activate_pair', 'quizaccess_triview'),
@@ -94,6 +125,8 @@ $jsconfig = [
         'connectedWaiting' => get_string('mobile_connected_waiting', 'quizaccess_triview'),
         'errorCamera' => get_string('mobile_error_camera', 'quizaccess_triview'),
         'errorExpired' => get_string('mobile_error_expired', 'quizaccess_triview'),
+        'errorInvalidToken' => get_string('mobile_error_invalid_token', 'quizaccess_triview'),
+        'errorRateLimited' => get_string('error_rate_limited', 'quizaccess_triview'),
         'errorTitle' => get_string('mobile_error_title', 'quizaccess_triview'),
         'errorUpload' => get_string('mobile_error_upload', 'quizaccess_triview'),
         'finishedMessage' => get_string('mobile_finished_message', 'quizaccess_triview'),
@@ -107,6 +140,10 @@ $jsconfig = [
         'pendingBadge' => get_string('mobile_pending_badge', 'quizaccess_triview'),
         'pendingLabel' => get_string('preflight_status_pending', 'quizaccess_triview'),
         'sendTest' => get_string('mobile_send_test', 'quizaccess_triview'),
+        'standbyBadge' => get_string('mobile_standby_badge', 'quizaccess_triview'),
+        'standbyHint' => get_string('mobile_standby_hint', 'quizaccess_triview'),
+        'standbyMessage' => get_string('mobile_standby_message', 'quizaccess_triview'),
+        'standbyTitle' => get_string('mobile_standby_title', 'quizaccess_triview'),
         'switchCamera' => get_string('mobile_camera_switch', 'quizaccess_triview'),
         'connecting' => get_string('mobile_status_connecting', 'quizaccess_triview'),
         'wakelockActive' => get_string('mobile_wakelock_active', 'quizaccess_triview'),
@@ -155,8 +192,11 @@ $htmllang = s(current_language());
 $htmltitle = s($title);
 $cssurlattr = s($cssurl);
 $jsurlattr = s($jsurl);
-$subtitlehtml = $quizname !== '' ? '<p class="tv-subtitle">' . $quizname . '</p>' : '';
+$subtitlehtml = $quizname !== ''
+    ? '<p id="tv-quiz-subtitle" class="tv-subtitle">' . s($quizname) . '</p>'
+    : '<p id="tv-quiz-subtitle" class="tv-subtitle tv-hidden"></p>';
 $initialbadgelabel = s(get_string($initialbadgestr, 'quizaccess_triview'));
+$bodyclassattr = ($stateerror !== '' || $isfinished) ? ' class="tv-state-page"' : '';
 
 $mainhtml = '';
 if ($stateerror !== '') {
@@ -205,6 +245,9 @@ HTML;
     $dimbutton = s(get_string('mobile_dim_button', 'quizaccess_triview'));
     $dimtitle = s(get_string('mobile_dim_title', 'quizaccess_triview'));
     $dimactivehint = s(get_string('mobile_dim_active_hint', 'quizaccess_triview'));
+    $standbytitle = s(get_string('mobile_standby_title', 'quizaccess_triview'));
+    $standbymsg = s(get_string('mobile_standby_message', 'quizaccess_triview'));
+    $standbyhint = s(get_string('mobile_standby_hint', 'quizaccess_triview'));
     $handtappath =
         'M19 33.5V14.5a2.5 2.5 0 0 1 5 0V24a2.1 2.1 0 0 1 4.2 0v1.5' .
         'a2.05 2.05 0 0 1 4.1 0V27a1.95 1.95 0 0 1 3.9 0v5.5' .
@@ -332,6 +375,22 @@ HTML;
             </aside>
         </main>
 
+        <main id="tv-standby-view" class="tv-state-wrap tv-hidden">
+            <section class="tv-state-card tv-state-card--standby" role="status" aria-live="polite">
+                <span class="tv-state-icon tv-state-icon--standby" aria-hidden="true">
+                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/>
+                        <path d="M9.5 5H14a2 2 0 0 1 2 2v3.5l1 1L23 7v10"/>
+                        <line x1="1" y1="1" x2="23" y2="23"/>
+                    </svg>
+                </span>
+                <h2 id="tv-standby-title" class="tv-state-title">{$standbytitle}</h2>
+                <p id="tv-standby-msg" class="tv-state-msg">{$standbymsg}</p>
+                <p class="tv-standby-hint">{$standbyhint}</p>
+            </section>
+        </main>
+
         <main id="tv-finished-view" class="tv-state-wrap tv-hidden">
             <section id="tv-finished-card" class="tv-state-card">
                 <span id="tv-finished-icon" class="tv-state-icon tv-state-icon--ok" aria-hidden="true">
@@ -402,7 +461,7 @@ echo <<<HTML
     <title>{$htmltitle}</title>
     <link rel="stylesheet" href="{$cssurlattr}">
 </head>
-<body>
+<body{$bodyclassattr}>
 <div class="tv-bg-waves" aria-hidden="true">
     <svg viewBox="0 0 400 860" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
         <defs>

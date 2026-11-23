@@ -165,7 +165,12 @@ class purge_captures_task extends \core\task\scheduled_task {
             $totalsessions += count($chunkids);
         }
 
-        mtrace("quizaccess_triview: purged {$totalfiles} files, {$totalcaps} capture rows, {$totalsessions} sessions.");
+        $purgedtokens = session_manager::purge_expired_grace_tokens($now);
+
+        mtrace(
+            "quizaccess_triview: purged {$totalfiles} files, {$totalcaps} capture rows, " .
+            "{$totalsessions} sessions, {$purgedtokens} grace tokens."
+        );
     }
 
     /**

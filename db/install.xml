@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="mod/quiz/accessrule/triview/db" VERSION="20261119" COMMENT="XMLDB file for Moodle mod/quiz/accessrule/triview"
+<XMLDB PATH="mod/quiz/accessrule/triview/db" VERSION="20261123" COMMENT="XMLDB file for Moodle mod/quiz/accessrule/triview"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../../../lib/xmldb/xmldb.xsd"
 >
@@ -20,6 +20,8 @@
         <FIELD NAME="mobileusers" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON array of authorized student user IDs when mobilefallback is 1."/>
         <FIELD NAME="reqfocus" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Alert and log focus loss or tab/window switching during the attempt."/>
         <FIELD NAME="reqclipboard" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Block copy, paste, right-click, and printing during the attempt."/>
+        <FIELD NAME="reqantiscreenshot" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Blur exam on focus loss or modifier keys and detect screenshot shortcuts during the attempt."/>
+        <FIELD NAME="reqwatermark" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Overlay a subtle dynamic student identity watermark over the exam during the attempt."/>
         <FIELD NAME="reqnotranslate" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Block automatic browser translation and detect forced translation extensions during the attempt."/>
         <FIELD NAME="retentiondays" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="30" SEQUENCE="false" COMMENT="Days to retain captures before scheduled purge (0 = keep indefinitely)."/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Timestamp of last configuration update."/>
@@ -40,6 +42,7 @@
         <FIELD NAME="mobilepaired" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Whether mobile device completed pairing test capture."/>
         <FIELD NAME="isfallbackmobile" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Whether session used instructor-authorized mobile contingency without screen capture."/>
         <FIELD NAME="lastheartbeat" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Timestamp of last mobile heartbeat or capture."/>
+        <FIELD NAME="pcactiveuntil" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Unix timestamp until which the desktop exam or preflight page is considered actively present."/>
         <FIELD NAME="status" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="preflight" SEQUENCE="false" COMMENT="Session status: preflight, active, paused, finished, expired."/>
         <FIELD NAME="consenttime" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Unix timestamp when privacy consent was accepted."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Creation timestamp."/>
@@ -80,6 +83,26 @@
         <INDEX NAME="session_time" UNIQUE="false" FIELDS="sessionid, timecreated"/>
         <INDEX NAME="incidentflag" UNIQUE="false" FIELDS="incidentflag"/>
         <INDEX NAME="timecreated" UNIQUE="false" FIELDS="timecreated"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="quizaccess_triview_tok" COMMENT="Short-lived grace mobile pairing token hashes after QR rotation.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="sessionid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Foreign key to quizaccess_triview_ses.id."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Foreign key to user.id."/>
+        <FIELD NAME="tokenhash" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false" COMMENT="SHA-256 hash of the retained grace mobile pairing token."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Unix timestamp when grace token was retained."/>
+        <FIELD NAME="timeexpires" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Unix timestamp when grace token expires."/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="sessionid" TYPE="foreign" FIELDS="sessionid" REFTABLE="quizaccess_triview_ses" REFFIELDS="id"/>
+        <KEY NAME="userid" TYPE="foreign" FIELDS="userid" REFTABLE="user" REFFIELDS="id"/>
+        <KEY NAME="tokenhash" TYPE="unique" FIELDS="tokenhash"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="session_expires" UNIQUE="false" FIELDS="sessionid, timeexpires"/>
+        <INDEX NAME="timeexpires" UNIQUE="false" FIELDS="timeexpires"/>
       </INDEXES>
     </TABLE>
   </TABLES>

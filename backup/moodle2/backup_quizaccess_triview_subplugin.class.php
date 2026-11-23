@@ -44,8 +44,8 @@ class backup_quizaccess_triview_subplugin extends backup_mod_quiz_access_subplug
         $subpluginwrapper = new backup_nested_element($this->get_recommended_name());
         $subplugin->add_child($subpluginwrapper);
 
-        // Always back up per-quiz TriView Proctor configuration.
-        $config = new backup_nested_element('quizaccess_triview_cfg', ['id'], [
+        // Always back up per-quiz TriView Proctor configuration; omit authorized user IDs when userinfo is excluded.
+        $cfgfields = [
             'enabled',
             'reqwebcam',
             'reqsidecam',
@@ -55,13 +55,20 @@ class backup_quizaccess_triview_subplugin extends backup_mod_quiz_access_subplug
             'shotinterval',
             'strictmonitor',
             'mobilefallback',
-            'mobileusers',
+        ];
+        if ($userinfo) {
+            $cfgfields[] = 'mobileusers';
+        }
+        $cfgfields = array_merge($cfgfields, [
             'reqfocus',
             'reqclipboard',
+            'reqantiscreenshot',
+            'reqwatermark',
             'reqnotranslate',
             'retentiondays',
             'timemodified',
         ]);
+        $config = new backup_nested_element('quizaccess_triview_cfg', ['id'], $cfgfields);
         $subpluginwrapper->add_child($config);
         $config->set_source_table('quizaccess_triview_cfg', ['quizid' => backup::VAR_ACTIVITYID]);
 
@@ -71,7 +78,6 @@ class backup_quizaccess_triview_subplugin extends backup_mod_quiz_access_subplug
             $session = new backup_nested_element('quizaccess_triview_ses', ['id'], [
                 'attemptid',
                 'userid',
-                'tokenhash',
                 'tokenexpires',
                 'mobilepaired',
                 'isfallbackmobile',

@@ -69,6 +69,11 @@ class get_session_status extends external_api {
             throw new \required_capability_exception($context, 'mod/quiz:attempt', 'nopermissions', '');
         }
 
+        $cfg = session_manager::get_quiz_config((int) $cm->instance);
+        if (empty($cfg->enabled)) {
+            throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
+        }
+
         $session = $DB->get_record('quizaccess_triview_ses', [
             'id' => (int) $params['sessionid'],
             'quizid' => (int) $cm->instance,
@@ -80,9 +85,15 @@ class get_session_status extends external_api {
         }
 
         $now = time();
+        session_manager::sync_session_with_attempt($session, $now);
+        $expired = session_manager::is_session_expired($session, $now);
+        if (!$expired) {
+            session_manager::touch_pc_presence($session, session_manager::PC_HEARTBEAT_TIMEOUT_SECONDS, false, $now);
+        }
         $lastheartbeat = (int) $session->lastheartbeat;
         $secondsago = $lastheartbeat > 0 ? max(0, $now - $lastheartbeat) : -1;
-        $alive = ((int) $session->mobilepaired === 1) &&
+        $alive = !$expired &&
+            ((int) $session->mobilepaired === 1) &&
             $lastheartbeat > 0 &&
             (($now - $lastheartbeat) <= session_manager::HEARTBEAT_TIMEOUT_SECONDS);
 
@@ -94,7 +105,7 @@ class get_session_status extends external_api {
             'lastheartbeat' => $lastheartbeat,
             'heartbeatfresh' => $alive,
             'secondsago' => $secondsago,
-            'expired' => session_manager::is_session_expired($session, $now),
+            'expired' => $expired,
         ];
     }
 

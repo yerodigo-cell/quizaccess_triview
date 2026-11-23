@@ -47,6 +47,15 @@ $sesperpage = 50;
 $action = optional_param('action', '', PARAM_ALPHA);
 $confirm = optional_param('confirm', 0, PARAM_BOOL);
 $deletesessionid = optional_param('deletesessionid', 0, PARAM_INT);
+$deletesessionids = optional_param_array('deletesessionids', [], PARAM_INT);
+$deletesessionidlist = optional_param('deletesessionidlist', '', PARAM_SEQUENCE);
+if (empty($deletesessionids) && $deletesessionidlist !== '') {
+    $deletesessionids = array_map('intval', explode(',', $deletesessionidlist));
+}
+$deletesessionids = array_values(array_unique(array_filter(
+    array_map('intval', $deletesessionids),
+    static fn(int $id): bool => $id > 0
+)));
 $deleteuserid = optional_param('deleteuserid', 0, PARAM_INT);
 
 [$course, $cm] = get_course_and_cm_from_cmid($cmid, 'quiz');
@@ -145,7 +154,7 @@ $applygroupfilter($seqwhere, $seqparams, 's', 'seqgrp');
 if (!$showunstarted) {
     [$seqnonorphansql, $seqnonorphanparams] = session_manager::non_orphan_session_sql('s', 'seqstpre');
     $seqextraids = array_values(array_unique(array_filter(
-        [$filtersessionid, $deletesessionid],
+        array_merge([$filtersessionid, $deletesessionid], $deletesessionids),
         static fn(int $id): bool => $id > 0
     )));
     if (!empty($seqextraids)) {
@@ -171,8 +180,8 @@ foreach ($seqsessionids as $seqsid) {
     $sessionnummap[(int) $seqsid] = $seqcounter;
 }
 
-// Handle privileged deletion actions (session, student, or all quiz records) with CSRF + confirmation.
-if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
+// Handle privileged deletion actions (session, multiple sessions, student, or all quiz records) with CSRF + confirmation.
+if (in_array($action, ['deletesession', 'deletesessions', 'deleteuser', 'deleteall'], true)) {
     require_capability('quizaccess/triview:manage', $context);
 
     $cancelurl = new moodle_url('/mod/quiz/accessrule/triview/report.php', $pageparams);
@@ -214,6 +223,71 @@ if (in_array($action, ['deletesession', 'deleteuser', 'deleteall'], true)) {
             'sessionid' => $targetsessionnum,
             'student' => fullname($targetuser),
         ]);
+    } else if ($action === 'deletesessions') {
+        if (data_submitted()) {
+            require_sesskey();
+        }
+        if (empty($deletesessionids)) {
+            \core\notification::warning(get_string('report_delete_selected_none', 'quizaccess_triview'));
+            redirect($cancelurl);
+        }
+
+        [$inidsql, $inidparams] = $DB->get_in_or_equal($deletesessionids, SQL_PARAMS_NAMED, 'delsel');
+        $inidparams['quizid'] = $quizid;
+        $targetsessions = $DB->get_records_select(
+            'quizaccess_triview_ses',
+            "quizid = :quizid AND id {$inidsql}",
+            $inidparams,
+            'id ASC',
+            'id, userid'
+        );
+        if (empty($targetsessions)) {
+            \core\notification::warning(get_string('report_delete_selected_none', 'quizaccess_triview'));
+            redirect($cancelurl);
+        }
+        if ($grouprestricted) {
+            foreach ($targetsessions as $tses) {
+                if (!in_array((int) $tses->userid, $alloweduserids, true)) {
+                    throw new \required_capability_exception($context, 'moodle/site:accessallgroups', 'nopermissions', '');
+                }
+            }
+        }
+
+        $validdeleteids = array_map('intval', array_keys($targetsessions));
+        $deletecount = count($validdeleteids);
+
+        if ($confirm && data_submitted()) {
+            require_sesskey();
+            $deletedcount = session_manager::delete_sessions($quizid, $validdeleteids, $context);
+            $redirectparams = $pageparams;
+            if ($filtersessionid > 0 && in_array($filtersessionid, $validdeleteids, true)) {
+                unset($redirectparams['sessionid']);
+            }
+            $successkey = ($deletedcount === 1) ? 'report_delete_selected_success_one' : 'report_delete_selected_success';
+            \core\notification::success(get_string($successkey, 'quizaccess_triview', $deletedcount));
+            redirect(new moodle_url('/mod/quiz/accessrule/triview/report.php', $redirectparams));
+        }
+
+        $confirmurl = new moodle_url('/mod/quiz/accessrule/triview/report.php', array_merge($pageparams, [
+            'action' => 'deletesessions',
+            'deletesessionidlist' => implode(',', $validdeleteids),
+            'confirm' => 1,
+        ]));
+        if ($deletecount === 1) {
+            $firstses = reset($targetsessions);
+            $firstuser = $DB->get_record('user', ['id' => (int) $firstses->userid]);
+            $firstnum = $sessionnummap[(int) $firstses->id] ?? (int) $firstses->id;
+            if ($firstuser) {
+                $confirmmsg = get_string('report_delete_session_confirm', 'quizaccess_triview', (object) [
+                    'sessionid' => $firstnum,
+                    'student' => fullname($firstuser),
+                ]);
+            } else {
+                $confirmmsg = get_string('report_delete_selected_confirm_one', 'quizaccess_triview');
+            }
+        } else {
+            $confirmmsg = get_string('report_delete_selected_confirm', 'quizaccess_triview', $deletecount);
+        }
     } else if ($action === 'deleteuser') {
         $targetuserid = $deleteuserid > 0 ? $deleteuserid : $filteruserid;
         if ($grouprestricted && !in_array($targetuserid, $alloweduserids, true)) {
@@ -566,6 +640,10 @@ $formatsessionrow = static function (\stdClass $srow) use (
         'closeurl' => $closeurl,
         'rowurl' => $isselected ? $closeurl : $filterurl,
         'deleteurl' => $deleteurl,
+        'selectlabel' => get_string('report_select_session', 'quizaccess_triview', (object) [
+            'sessionid' => $sessionnum,
+            'student' => $studentname,
+        ]),
         'isselected' => $isselected,
     ];
 };
@@ -990,11 +1068,23 @@ if ($filtersourcetype === 'focusclipboard') {
     ];
 }
 
+$bulkhiddenfields = [];
+foreach ($pageparams as $paramname => $paramvalue) {
+    $bulkhiddenfields[] = [
+        'name' => (string) $paramname,
+        'value' => (string) $paramvalue,
+    ];
+}
+
 $templatecontext = [
     'cmid' => (int) $cm->id,
     'quizname' => format_string($quiz->name, true, ['context' => $context]),
     'canmanage' => $canmanage,
     'candeleteall' => $candeleteall,
+    'sesskey' => sesskey(),
+    'bulkhiddenfields' => $bulkhiddenfields,
+    'strselectedcountone' => get_string('report_selected_count_one', 'quizaccess_triview'),
+    'strselectedcount' => get_string('report_selected_count', 'quizaccess_triview', '__COUNT__'),
     'backurl' => $backurl->out(false),
     'reseturl' => $reseturl->out(false),
     'closetimelineurl' => $closetimelineurl,

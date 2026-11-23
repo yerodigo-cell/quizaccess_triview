@@ -28,6 +28,15 @@
         "quizname": "Midterm Exam",
         "canmanage": true,
         "candeleteall": true,
+        "sesskey": "abc123sesskey",
+        "bulkhiddenfields": [
+            {
+                "name": "cmid",
+                "value": "42"
+            }
+        ],
+        "strselectedcountone": "1 selected",
+        "strselectedcount": "__COUNT__ selected",
         "backurl": "/mod/quiz/view.php?id=42",
         "reseturl": "/mod/quiz/accessrule/triview/report.php?cmid=42",
         "closetimelineurl": "/mod/quiz/accessrule/triview/report.php?cmid=42",
@@ -89,7 +98,8 @@
                 "rowurl": "/mod/quiz/accessrule/triview/report.php?cmid=42&sessionid=10",
                 "filterurl": "/mod/quiz/accessrule/triview/report.php?cmid=42&sessionid=10",
                 "closeurl": "/mod/quiz/accessrule/triview/report.php?cmid=42",
-                "deleteurl": "/mod/quiz/accessrule/triview/report.php?cmid=42&action=deletesession&deletesessionid=10"
+                "deleteurl": "/mod/quiz/accessrule/triview/report.php?cmid=42&action=deletesession&deletesessionid=10",
+                "selectlabel": "Select session #1 for Jane Doe"
             }
         ],
         "showtimeline": true,
@@ -288,29 +298,77 @@
     </form>
 
     <!-- Sessions Summary Table -->
-    <h3 id="triview-sessions-heading" class="mt-4 mb-2">{{#str}}report_sessions_heading, quizaccess_triview{{/str}}</h3>
     {{#hassessions}}
-    <div class="triview-table-card">
-        <div class="table-responsive" tabindex="0" role="region" aria-labelledby="triview-sessions-heading">
-            <table class="table table-hover triview-sessions-table quizaccess-triview-sessions-table">
-                <thead>
-                    <tr>
-                        <th>#</th>
-                        <th>{{#str}}report_student, quizaccess_triview{{/str}}</th>
-                        <th>{{#str}}report_attempt, quizaccess_triview{{/str}}</th>
-                        <th>{{#str}}report_status, quizaccess_triview{{/str}}</th>
-                        <th>{{#str}}report_consent_accepted, quizaccess_triview{{/str}}</th>
-                        <th>{{#str}}report_last_heartbeat, quizaccess_triview{{/str}}</th>
-                        <th class="text-center triview-col-center">{{#str}}capturescount, quizaccess_triview{{/str}}</th>
-                        <th class="text-center triview-col-center">{{#str}}incidentscount, quizaccess_triview{{/str}}</th>
-                        <th class="text-right text-end triview-col-actions"></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {{#sessions}}
-                    <tr class="triview-session-row quizaccess-triview-session-row {{#isselected}}is-selected{{/isselected}}"
-                        data-session-url="{{rowurl}}">
-                        <td title="{{sessiontooltip}}">{{sessionnum}}</td>
+    <form id="triview-bulk-delete-form" method="post" action="{{formaction}}" class="triview-sessions-form">
+        {{#canmanage}}
+        <input type="hidden" name="sesskey" value="{{sesskey}}">
+        <input type="hidden" name="action" value="deletesessions">
+        {{#bulkhiddenfields}}
+        <input type="hidden" name="{{name}}" value="{{value}}">
+        {{/bulkhiddenfields}}
+        {{/canmanage}}
+        <div class="triview-sessions-header mt-4 mb-2">
+            <h3 id="triview-sessions-heading" class="triview-sessions-title">{{#str}}report_sessions_heading, quizaccess_triview{{/str}}</h3>
+            {{#canmanage}}
+            <div class="triview-bulk-bar quizaccess-triview-hidden"
+                 data-role="bulk-bar"
+                 data-str-count-one="{{strselectedcountone}}"
+                 data-str-count-many="{{strselectedcount}}"
+                 aria-live="polite">
+                <span class="triview-bulk-count" data-role="bulk-count"></span>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-role="bulk-clear">
+                    {{#str}}report_clear_selection, quizaccess_triview{{/str}}
+                </button>
+                <button type="submit" class="btn btn-sm btn-danger triview-bulk-delete-btn" data-role="bulk-delete-btn" disabled>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="3 6 5 6 21 6"/>
+                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                    </svg>
+                    <span>{{#str}}report_delete_selected, quizaccess_triview{{/str}}</span>
+                </button>
+            </div>
+            {{/canmanage}}
+        </div>
+        <div class="triview-table-card">
+            <div class="table-responsive" tabindex="0" role="region" aria-labelledby="triview-sessions-heading">
+                <table class="table table-hover triview-sessions-table quizaccess-triview-sessions-table">
+                    <thead>
+                        <tr>
+                            {{#canmanage}}
+                            <th class="triview-col-select">
+                                <input type="checkbox"
+                                       class="triview-session-checkbox"
+                                       data-role="select-all-sessions"
+                                       aria-label="{{#str}}report_select_all_sessions, quizaccess_triview{{/str}}"
+                                       title="{{#str}}report_select_all_sessions, quizaccess_triview{{/str}}">
+                            </th>
+                            {{/canmanage}}
+                            <th>#</th>
+                            <th>{{#str}}report_student, quizaccess_triview{{/str}}</th>
+                            <th>{{#str}}report_attempt, quizaccess_triview{{/str}}</th>
+                            <th>{{#str}}report_status, quizaccess_triview{{/str}}</th>
+                            <th>{{#str}}report_consent_accepted, quizaccess_triview{{/str}}</th>
+                            <th>{{#str}}report_last_heartbeat, quizaccess_triview{{/str}}</th>
+                            <th class="text-center triview-col-center">{{#str}}capturescount, quizaccess_triview{{/str}}</th>
+                            <th class="text-center triview-col-center">{{#str}}incidentscount, quizaccess_triview{{/str}}</th>
+                            <th class="text-right text-end triview-col-actions"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {{#sessions}}
+                        <tr class="triview-session-row quizaccess-triview-session-row {{#isselected}}is-selected{{/isselected}}"
+                            data-session-url="{{rowurl}}">
+                            {{#canmanage}}
+                            <td class="triview-col-select">
+                                <input type="checkbox"
+                                       class="triview-session-checkbox"
+                                       name="deletesessionids[]"
+                                       value="{{id}}"
+                                       data-role="select-session"
+                                       aria-label="{{selectlabel}}">
+                            </td>
+                            {{/canmanage}}
+                            <td title="{{sessiontooltip}}">{{sessionnum}}</td>
                         <td>
                             <span class="triview-student-name">{{studentname}}</span>
                         </td>
@@ -430,6 +488,7 @@
             </table>
         </div>
     </div>
+    </form>
     {{#hassessionspagination}}
     <div class="quizaccess-triview-pagination">
         <span class="quizaccess-triview-pagination-summary">{{sessionspaginationsummary}}</span>
@@ -438,6 +497,7 @@
     {{/hassessionspagination}}
     {{/hassessions}}
     {{^hassessions}}
+    <h3 id="triview-sessions-heading" class="mt-4 mb-2">{{#str}}report_sessions_heading, quizaccess_triview{{/str}}</h3>
     <div class="alert alert-info">{{#str}}no_sessions_found, quizaccess_triview{{/str}}</div>
     {{/hassessions}}
 

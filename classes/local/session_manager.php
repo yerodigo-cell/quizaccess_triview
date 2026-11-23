@@ -2122,6 +2122,62 @@ class session_manager {
     }
 
     /**
+     * Deletes multiple proctoring sessions along with their stored capture files and DB records.
+     *
+     * @param int $quizid Quiz ID.
+     * @param int[] $sessionids Session IDs to delete.
+     * @param \context_module $context Quiz module context.
+     * @return int Number of deleted sessions.
+     */
+    public static function delete_sessions(int $quizid, array $sessionids, \context_module $context): int {
+        global $DB;
+
+        $cleanids = array_values(array_unique(array_filter(
+            array_map('intval', $sessionids),
+            static fn(int $id): bool => $id > 0
+        )));
+        if ($quizid <= 0 || empty($cleanids)) {
+            return 0;
+        }
+
+        $cm = get_coursemodule_from_id('quiz', $context->instanceid);
+        if ($cm && (int) $cm->instance !== $quizid) {
+            throw new \coding_exception('Quiz ID does not match the specified quiz context.');
+        }
+
+        [$insql, $inparams] = $DB->get_in_or_equal($cleanids, SQL_PARAMS_NAMED, 'delsid');
+        $inparams['quizid'] = $quizid;
+        $records = $DB->get_records_select(
+            'quizaccess_triview_ses',
+            "quizid = :quizid AND id {$insql}",
+            $inparams,
+            '',
+            'id, userid'
+        );
+        if (empty($records)) {
+            return 0;
+        }
+
+        $validids = array_map('intval', array_keys($records));
+
+        // Remove physical stored files in moodledata before deleting metadata rows.
+        $fs = get_file_storage();
+        foreach ($validids as $sid) {
+            $fs->delete_area_files($context->id, 'quizaccess_triview', 'captures', $sid);
+        }
+
+        $transaction = $DB->start_delegated_transaction();
+        foreach ($records as $rec) {
+            self::clear_grace_tokens((int) $rec->id, (int) $rec->userid);
+        }
+        $DB->delete_records_list('quizaccess_triview_cap', 'sessionid', $validids);
+        $DB->delete_records_list('quizaccess_triview_ses', 'id', $validids);
+        $transaction->allow_commit();
+
+        return count($validids);
+    }
+
+    /**
      * Deletes all proctoring sessions, capture rows, and stored files for one student in a quiz.
      *
      * @param int $quizid Quiz ID.

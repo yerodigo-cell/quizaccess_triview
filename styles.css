@@ -1802,6 +1802,44 @@ body.quizaccess-triview-locked .quizaccess-triview-veil-prompt {
     gap: 0.5rem;
 }
 
+.triview-sessions-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.triview-sessions-title {
+    margin: 0;
+}
+
+.triview-bulk-bar {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.65rem;
+    border-radius: 10px;
+    border: 1px solid #fecaca;
+    background-color: #fef2f2;
+}
+
+.triview-bulk-count {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #991b1b;
+    padding: 0 0.25rem;
+    white-space: nowrap;
+}
+
+.triview-bulk-delete-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    white-space: nowrap;
+}
+
 .triview-table-card {
     width: 100%;
     max-width: 100%;
@@ -1912,6 +1950,27 @@ body.quizaccess-triview-locked .quizaccess-triview-veil-prompt {
 
 .triview-cell-empty {
     color: #94a3b8;
+}
+
+#quizaccess-triview-report-root .triview-sessions-table th.triview-col-select,
+#quizaccess-triview-report-root .triview-sessions-table td.triview-col-select,
+#quizaccess-triview-report-root .quizaccess-triview-sessions-table th.triview-col-select,
+#quizaccess-triview-report-root .quizaccess-triview-sessions-table td.triview-col-select {
+    width: 44px;
+    min-width: 44px;
+    padding-left: 14px;
+    padding-right: 6px;
+    text-align: center;
+    cursor: pointer;
+}
+
+.triview-session-checkbox {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    vertical-align: middle;
+    cursor: pointer;
+    accent-color: #2563eb;
 }
 
 #quizaccess-triview-report-root .triview-col-center {
@@ -2081,6 +2140,24 @@ body.quizaccess-triview-locked .quizaccess-triview-veil-prompt {
 
 .quizaccess-triview-sessions-table tbody tr.is-selected > td:first-child {
     box-shadow: inset 4px 0 0 #2563eb;
+}
+
+.quizaccess-triview-sessions-table tbody tr.triview-session-row.is-checked > td,
+.quizaccess-triview-sessions-table tbody tr.quizaccess-triview-session-row.is-checked > td {
+    background-color: #fef2f2;
+    --bs-table-bg-type: #fef2f2;
+    --bs-table-bg-state: #fef2f2;
+    --bs-table-hover-bg: #fef2f2;
+    --bs-table-accent-bg: #fef2f2;
+}
+
+.quizaccess-triview-sessions-table tbody tr.triview-session-row.is-checked:hover > td,
+.quizaccess-triview-sessions-table tbody tr.quizaccess-triview-session-row.is-checked:hover > td {
+    background-color: #fee2e2;
+    --bs-table-bg-type: #fee2e2;
+    --bs-table-bg-state: #fee2e2;
+    --bs-table-hover-bg: #fee2e2;
+    --bs-table-accent-bg: #fee2e2;
 }
 
 .quizaccess-triview-empty-timeline {

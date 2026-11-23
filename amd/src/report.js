@@ -266,6 +266,146 @@ const initThumbnailLoader = (root) => {
 };
 
 /**
+ * Applies the checked state of the target checkbox across all checkboxes between start and end inclusive.
+ *
+ * @param {HTMLInputElement[]} checkboxes Ordered session row checkboxes.
+ * @param {HTMLInputElement} startCheckbox Anchor checkbox from the previous selection.
+ * @param {HTMLInputElement} endCheckbox Newly toggled checkbox.
+ */
+const applyCheckboxRange = (checkboxes, startCheckbox, endCheckbox) => {
+    const startIndex = checkboxes.indexOf(startCheckbox);
+    const endIndex = checkboxes.indexOf(endCheckbox);
+    if (startIndex === -1 || endIndex === -1) {
+        return;
+    }
+    const low = Math.min(startIndex, endIndex);
+    const high = Math.max(startIndex, endIndex);
+    for (let i = low; i <= high; i++) {
+        checkboxes[i].checked = endCheckbox.checked;
+    }
+};
+
+/**
+ * Initializes multi-select checkboxes and bulk deletion bar for the sessions table.
+ *
+ * @param {HTMLElement} root Report root container.
+ * @param {HTMLElement} sessionsTable Sessions table element.
+ */
+const initBulkSessionSelection = (root, sessionsTable) => {
+    const bulkForm = root.querySelector('#triview-bulk-delete-form');
+    const bulkBar = root.querySelector('[data-role="bulk-bar"]');
+    const bulkCountEl = root.querySelector('[data-role="bulk-count"]');
+    const bulkClearBtn = root.querySelector('[data-role="bulk-clear"]');
+    const bulkDeleteBtn = root.querySelector('[data-role="bulk-delete-btn"]');
+    const selectAllCheckbox = sessionsTable.querySelector('[data-role="select-all-sessions"]');
+    if (!bulkForm || !bulkBar || !bulkDeleteBtn) {
+        return;
+    }
+
+    const strOne = bulkBar.dataset.strCountOne || '1 selected';
+    const strMany = bulkBar.dataset.strCountMany || '__COUNT__ selected';
+    let lastClickedCheckbox = null;
+
+    const getRowCheckboxes = () => Array.from(sessionsTable.querySelectorAll('[data-role="select-session"]'));
+
+    const syncSelectionState = () => {
+        const checkboxes = getRowCheckboxes();
+        let checkedCount = 0;
+        checkboxes.forEach((cb) => {
+            if (cb.checked) {
+                checkedCount++;
+            }
+            const row = cb.closest('tr');
+            if (row) {
+                row.classList.toggle('is-checked', cb.checked);
+            }
+        });
+
+        if (selectAllCheckbox) {
+            const totalCount = checkboxes.length;
+            selectAllCheckbox.checked = totalCount > 0 && checkedCount === totalCount;
+            selectAllCheckbox.indeterminate = checkedCount > 0 && checkedCount < totalCount;
+        }
+
+        bulkBar.classList.toggle('quizaccess-triview-hidden', checkedCount === 0);
+        bulkDeleteBtn.disabled = checkedCount === 0;
+        if (bulkCountEl) {
+            bulkCountEl.textContent = checkedCount === 1
+                ? strOne
+                : strMany.replace('__COUNT__', String(checkedCount));
+        }
+    };
+
+    const setAllCheckboxes = (checked) => {
+        getRowCheckboxes().forEach((cb) => {
+            cb.checked = checked;
+        });
+        lastClickedCheckbox = null;
+        syncSelectionState();
+    };
+
+    if (selectAllCheckbox) {
+        selectAllCheckbox.addEventListener('change', () => {
+            setAllCheckboxes(selectAllCheckbox.checked);
+        });
+    }
+
+    sessionsTable.addEventListener('click', (e) => {
+        const cell = e.target.closest('.triview-col-select');
+        if (!cell) {
+            return;
+        }
+        let checkbox = e.target.closest('input[type="checkbox"]');
+        if (!checkbox) {
+            checkbox = cell.querySelector('input[type="checkbox"]');
+            if (!checkbox) {
+                return;
+            }
+            e.preventDefault();
+            checkbox.checked = !checkbox.checked;
+            if (checkbox === selectAllCheckbox) {
+                setAllCheckboxes(checkbox.checked);
+                return;
+            }
+        }
+        if (!checkbox.matches('[data-role="select-session"]')) {
+            return;
+        }
+        if (e.shiftKey && lastClickedCheckbox && lastClickedCheckbox !== checkbox) {
+            applyCheckboxRange(getRowCheckboxes(), lastClickedCheckbox, checkbox);
+        }
+        lastClickedCheckbox = checkbox;
+        syncSelectionState();
+    });
+
+    sessionsTable.addEventListener('change', (e) => {
+        if (e.target.matches('[data-role="select-session"]')) {
+            syncSelectionState();
+        }
+    });
+
+    if (bulkClearBtn) {
+        bulkClearBtn.addEventListener('click', () => {
+            setAllCheckboxes(false);
+        });
+    }
+
+    bulkForm.addEventListener('submit', (e) => {
+        const hasSelection = getRowCheckboxes().some((cb) => cb.checked);
+        if (!hasSelection) {
+            e.preventDefault();
+            syncSelectionState();
+        }
+    });
+
+    window.addEventListener('pageshow', () => {
+        syncSelectionState();
+    });
+
+    syncSelectionState();
+};
+
+/**
  * Initializes clickable thumbnail lightbox gallery inspection and staggered thumbnail loading on report.php.
  */
 export const init = () => {
@@ -335,7 +475,7 @@ export const init = () => {
                 e.stopPropagation();
                 return;
             }
-            if (e.target.closest('a, button, input, select, textarea, label')) {
+            if (e.target.closest('a, button, input, select, textarea, label, .triview-col-select')) {
                 return;
             }
             const selection = typeof window.getSelection === 'function' ? window.getSelection() : null;
@@ -368,6 +508,8 @@ export const init = () => {
         window.addEventListener('resize', () => {
             closeAllActionMenus();
         }, {passive: true});
+
+        initBulkSessionSelection(root, sessionsTable);
     }
 
     const lightbox = root.querySelector('[data-role="lightbox"]');

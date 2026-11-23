@@ -50,7 +50,7 @@ class session_manager {
     public const ATTEMPT_TOKEN_MIN_TTL_SECONDS = 14400;
 
     /** @var int Maximum tolerated gap in seconds since the last mobile heartbeat. */
-    public const HEARTBEAT_TIMEOUT_SECONDS = 16;
+    public const HEARTBEAT_TIMEOUT_SECONDS = 12;
 
     /** @var int Maximum tolerated gap in seconds since the last desktop presence refresh. */
     public const PC_HEARTBEAT_TIMEOUT_SECONDS = 20;

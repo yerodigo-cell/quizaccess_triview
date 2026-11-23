@@ -31,7 +31,10 @@ let guardInitialized = false;
 
 const SIDECAM_POLL_MS = 2000;
 const PC_PRESENCE_POLL_MS = 10000;
-const SIDECAM_TOLERANCE_SEC = 16;
+const SIDECAM_TOLERANCE_SEC = 12;
+const SIDECAM_QR_TIMEOUT_MS = 12000;
+const SIDECAM_POLL_TIMEOUT_MS = 10000;
+const SIDECAM_QR_RETRY_COOLDOWN_MS = 15000;
 const FIRST_CAPTURE_DELAY_MS = 1500;
 const WEBP_QUALITY = 0.6;
 const JPEG_FALLBACK_QUALITY = 0.65;
@@ -2127,6 +2130,35 @@ const LOCK_OVERLAY_STRING_DEFAULTS = {
 };
 
 /**
+ * Renders a generated QR SVG or data URI image into the lock overlay QR container.
+ *
+ * @param {HTMLElement|null} container Target QR container element.
+ * @param {string} qrsvg Inline SVG markup.
+ * @param {string} qrdatauri Fallback SVG data URI.
+ * @param {string} altText Accessible alternative text.
+ * @returns {boolean} True if QR markup was rendered.
+ */
+const renderQrIntoContainer = (container, qrsvg, qrdatauri, altText) => {
+    if (!container) {
+        return false;
+    }
+    if (qrsvg) {
+        container.innerHTML = qrsvg;
+        return true;
+    }
+    if (qrdatauri) {
+        const img = document.createElement('img');
+        img.src = qrdatauri;
+        img.alt = altText;
+        img.className = 'quizaccess-triview-qr-svg';
+        container.innerHTML = '';
+        container.appendChild(img);
+        return true;
+    }
+    return false;
+};
+
+/**
  * Builds the Mustache template context for quizaccess_triview/lock_overlay.
  *
  * @param {Object} cfg Normalized guard configuration.
@@ -2364,6 +2396,10 @@ export const init = (config) => {
         sidecamInitialized: initialSidecamOk,
         sidecamQrLoaded: false,
         sidecamQrLoading: false,
+        sidecamQrHtml: '',
+        sidecamQrDataUri: '',
+        sidecamQrError: '',
+        sidecamQrNextAutoRetryAt: 0,
         leaveSignalSent: false,
         camPreviewMinimized: initialCamMinimized,
         destroyed: false,
@@ -4796,6 +4832,12 @@ export const init = (config) => {
         setChannelBadge('audio', state.audioOk, audioPending);
     };
 
+    const canAutoRefreshSidecamQr = () => (
+        !state.sidecamQrLoaded &&
+        !state.sidecamQrLoading &&
+        Date.now() >= state.sidecamQrNextAutoRetryAt
+    );
+
     const syncOverlayActionControls = (allOk) => {
         if (hudDot) {
             hudDot.classList.toggle('is-paused', !allOk);
@@ -4816,7 +4858,7 @@ export const init = (config) => {
         if (sidecamBoxEl) {
             const showSidecamBox = Boolean(reqSidecam && !state.sidecamOk);
             sidecamBoxEl.classList.toggle('quizaccess-triview-hidden', !showSidecamBox);
-            if (showSidecamBox && !state.sidecamQrLoaded && !state.sidecamQrLoading) {
+            if (showSidecamBox && canAutoRefreshSidecamQr()) {
                 refreshMobileQr(false);
             }
         }
@@ -4954,10 +4996,14 @@ export const init = (config) => {
         if (!reqSidecam || state.destroyed || state.sidecamQrLoading) {
             return Promise.resolve();
         }
-        if (!force && state.sidecamQrLoaded) {
+        if (force) {
+            state.sidecamQrNextAutoRetryAt = 0;
+        }
+        if (!force && (state.sidecamQrLoaded || Date.now() < state.sidecamQrNextAutoRetryAt)) {
             return Promise.resolve();
         }
         state.sidecamQrLoading = true;
+        state.sidecamQrError = '';
         if (sidecamRefreshBtn) {
             sidecamRefreshBtn.disabled = true;
         }
@@ -4974,38 +5020,50 @@ export const init = (config) => {
             sidecamQrEl.appendChild(statusSpan);
         }
 
-        return Promise.resolve(Ajax.call([{
-            methodname: 'quizaccess_triview_refresh_mobile_qr',
-            args: {
-                cmid,
-                sessionid,
-                revokeexisting: Boolean(force),
-            },
-        }])[0]).then((res) => {
+        return Promise.resolve(Ajax.call(
+            [{
+                methodname: 'quizaccess_triview_refresh_mobile_qr',
+                args: {
+                    cmid,
+                    sessionid,
+                    revokeexisting: Boolean(force),
+                },
+            }],
+            true,
+            true,
+            true,
+            SIDECAM_QR_TIMEOUT_MS
+        )[0]).then((res) => {
             if (state.destroyed) {
                 return res;
             }
+            state.sidecamQrHtml = res.qrsvg || '';
+            state.sidecamQrDataUri = res.qrdatauri || '';
+            state.sidecamQrError = '';
             state.sidecamQrLoaded = true;
-            if (sidecamQrEl) {
-                if (res.qrsvg) {
-                    sidecamQrEl.innerHTML = res.qrsvg;
-                } else if (res.qrdatauri) {
-                    const img = document.createElement('img');
-                    img.src = res.qrdatauri;
-                    img.alt = strings.sidecamQrAlt || 'QR code to reconnect mobile side camera';
-                    img.className = 'quizaccess-triview-qr-svg';
-                    sidecamQrEl.innerHTML = '';
-                    sidecamQrEl.appendChild(img);
-                }
-            }
+            state.sidecamQrNextAutoRetryAt = 0;
+            renderQrIntoContainer(
+                sidecamQrEl,
+                state.sidecamQrHtml,
+                state.sidecamQrDataUri,
+                strings.sidecamQrAlt || 'QR code to reconnect mobile side camera'
+            );
             return res;
         }).catch((err) => {
             window.console.error('[quizaccess_triview] quizaccess_triview_refresh_mobile_qr failed:', err);
+            const errMsg = (err && err.message) ||
+                strings.sidecamQrError || 'Could not generate reconnection QR code. Please try again.';
+            state.sidecamQrError = errMsg;
+            if (!force) {
+                state.sidecamQrNextAutoRetryAt = Date.now() + SIDECAM_QR_RETRY_COOLDOWN_MS;
+            }
             if (sidecamFeedbackEl) {
-                sidecamFeedbackEl.textContent = (err && err.message) ||
-                    strings.sidecamQrError || 'Could not generate reconnection QR code. Please try again.';
+                sidecamFeedbackEl.textContent = errMsg;
                 sidecamFeedbackEl.classList.remove('quizaccess-triview-hidden');
                 sidecamFeedbackEl.classList.add('is-error');
+            }
+            if (sidecamQrEl && !sidecamQrEl.querySelector('svg, img')) {
+                sidecamQrEl.innerHTML = '';
             }
         }).finally(() => {
             state.sidecamQrLoading = false;
@@ -5079,7 +5137,7 @@ export const init = (config) => {
         if (!wasOpen) {
             logIncident(sourceType, eventType, true, reasonMsg);
         }
-        if (sourceType === 'sidecam') {
+        if (sourceType === 'sidecam' && canAutoRefreshSidecamQr()) {
             refreshMobileQr(false);
         }
     };
@@ -5116,6 +5174,10 @@ export const init = (config) => {
         } else if (sourceType === 'sidecam') {
             state.sidecamOk = true;
             state.sidecamQrLoaded = false;
+            state.sidecamQrHtml = '';
+            state.sidecamQrDataUri = '';
+            state.sidecamQrError = '';
+            state.sidecamQrNextAutoRetryAt = 0;
             if (sidecamQrEl) {
                 sidecamQrEl.innerHTML = '';
             }
@@ -5369,13 +5431,19 @@ export const init = (config) => {
             return;
         }
         state.sidecamPollInFlight = true;
-        Promise.resolve(Ajax.call([{
-            methodname: 'quizaccess_triview_get_session_status',
-            args: {
-                cmid,
-                sessionid,
-            },
-        }])[0]).then((res) => {
+        Promise.resolve(Ajax.call(
+            [{
+                methodname: 'quizaccess_triview_get_session_status',
+                args: {
+                    cmid,
+                    sessionid,
+                },
+            }],
+            true,
+            true,
+            true,
+            SIDECAM_POLL_TIMEOUT_MS
+        )[0]).then((res) => {
             if (state.destroyed) {
                 return res;
             }
@@ -5414,13 +5482,19 @@ export const init = (config) => {
             return;
         }
         state.presencePollInFlight = true;
-        Promise.resolve(Ajax.call([{
-            methodname: 'quizaccess_triview_get_session_status',
-            args: {
-                cmid,
-                sessionid,
-            },
-        }])[0]).then((res) => {
+        Promise.resolve(Ajax.call(
+            [{
+                methodname: 'quizaccess_triview_get_session_status',
+                args: {
+                    cmid,
+                    sessionid,
+                },
+            }],
+            true,
+            true,
+            true,
+            SIDECAM_POLL_TIMEOUT_MS
+        )[0]).then((res) => {
             if (res && res.expired && state.presenceTimer !== null) {
                 window.clearInterval(state.presenceTimer);
                 state.presenceTimer = null;
@@ -6802,6 +6876,34 @@ export const init = (config) => {
 
     const tplContext = buildLockOverlayContext(cfg, state);
 
+    const syncBoundSidecamQrState = () => {
+        if (state.sidecamQrHtml || state.sidecamQrDataUri) {
+            renderQrIntoContainer(
+                sidecamQrEl,
+                state.sidecamQrHtml,
+                state.sidecamQrDataUri,
+                strings.sidecamQrAlt || 'QR code to reconnect mobile side camera'
+            );
+            return;
+        }
+        if (state.sidecamQrLoading) {
+            if (sidecamRefreshBtn) {
+                sidecamRefreshBtn.disabled = true;
+            }
+            return;
+        }
+        if (state.sidecamQrError) {
+            if (sidecamFeedbackEl) {
+                sidecamFeedbackEl.textContent = state.sidecamQrError;
+                sidecamFeedbackEl.classList.remove('quizaccess-triview-hidden');
+                sidecamFeedbackEl.classList.add('is-error');
+            }
+            if (sidecamQrEl && !sidecamQrEl.querySelector('svg, img')) {
+                sidecamQrEl.innerHTML = '';
+            }
+        }
+    };
+
     const bindOverlayDomAndEvents = (rootEl, restoreToastVisible) => {
         overlayEl = rootEl.querySelector('[data-role="lock-overlay"]');
         lockTitleEl = rootEl.querySelector('[data-role="lock-title"]');
@@ -6899,6 +7001,7 @@ export const init = (config) => {
             hudCamVideo.srcObject = state.webcamStream;
             safePlayVideo(hudCamVideo);
         }
+        syncBoundSidecamQrState();
     };
 
     const startMonitoringChannels = () => {
@@ -6935,6 +7038,10 @@ export const init = (config) => {
     setupClipboardGuard();
     setupWatermarkGuard();
     setupNoTranslateGuard();
+
+    if (reqSidecam && !initialSidecamOk) {
+        refreshMobileQr(false);
+    }
 
     // Wrap Templates.render jQuery.Deferred in Promise.resolve before chaining.
     Promise.resolve(Templates.render('quizaccess_triview/lock_overlay', tplContext)).then((html) => {

@@ -112,7 +112,7 @@ class refresh_mobile_qr extends external_api {
         }
         session_manager::touch_pc_presence($session, session_manager::PC_HEARTBEAT_TIMEOUT_SECONDS, false, $now);
 
-        if (!session_manager::consume_rate_limit('refresh_qr_' . (int) $session->id, 10, 300)) {
+        if (!session_manager::consume_rate_limit('refresh_qr_' . (int) $session->id, 20, 120)) {
             throw new \moodle_exception('error_rate_limited', 'quizaccess_triview');
         }
 
@@ -150,7 +150,7 @@ class refresh_mobile_qr extends external_api {
 
         $mobileurl = session_manager::build_mobile_url($rawtoken);
         $qrsvg = qr_generator::generate_svg($mobileurl);
-        $qrdatauri = qr_generator::generate_data_uri($mobileurl);
+        $qrdatauri = 'data:image/svg+xml;base64,' . base64_encode($qrsvg);
 
         return [
             'sessionid' => (int) $session->id,

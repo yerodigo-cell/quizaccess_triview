@@ -234,11 +234,10 @@
         clearMuteRecoveryTimer();
 
         if (navigator && typeof navigator.sendBeacon === "function") {
-            var beaconPayload = new Blob(
-                [JSON.stringify({t: CFG.token, action: "disconnect"})],
-                {type: "application/json"}
-            );
-            if (navigator.sendBeacon(CFG.apiUrl, beaconPayload)) {
+            var beaconFd = new FormData();
+            beaconFd.append("t", CFG.token);
+            beaconFd.append("action", "disconnect");
+            if (navigator.sendBeacon(CFG.apiUrl, beaconFd)) {
                 return;
             }
         }

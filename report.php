@@ -66,7 +66,10 @@ $applygroupfilter = static function (
     array &$params,
     string $alias,
     string $prefix
-) use ($DB, $alloweduserids): void {
+) use (
+    $DB,
+    $alloweduserids
+): void {
     if ($alloweduserids === null) {
         return;
     }

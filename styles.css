@@ -1196,7 +1196,7 @@ body.quizaccess-triview-modifier-veil #mod_quiz_navblock {
     display: inline-flex;
     align-items: center;
     gap: 0.55rem;
-    max-width: min(90vw, 480px);
+    max-width: 480px;
     padding: 0.7rem 1.15rem;
     border-radius: 9999px;
     background-color: rgba(15, 23, 42, 0.92);
@@ -1210,6 +1210,12 @@ body.quizaccess-triview-modifier-veil #mod_quiz_navblock {
     cursor: pointer;
     -webkit-user-select: none;
     user-select: none;
+}
+
+@media (max-width: 533px) {
+    .quizaccess-triview-veil-prompt {
+        max-width: 90vw;
+    }
 }
 
 body.quizaccess-triview-locked .quizaccess-triview-veil-prompt {

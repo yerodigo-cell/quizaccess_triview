@@ -1848,6 +1848,143 @@ const resolveInitialLockReason = (reqScreenEffective, initialSidecamOk, strings)
     return '';
 };
 
+const CLIPBOARD_NOTE_DEFAULTS = {
+    copy: {
+        key: 'clipboardNoteCopy',
+        fallback: 'Blocked copy attempt (total blocked actions: {count}).',
+    },
+    cut: {
+        key: 'clipboardNoteCut',
+        fallback: 'Blocked cut attempt (total blocked actions: {count}).',
+    },
+    paste: {
+        key: 'clipboardNotePaste',
+        fallback: 'Blocked paste attempt (total blocked actions: {count}).',
+    },
+    contextmenu: {
+        key: 'clipboardNoteContextmenu',
+        fallback: 'Blocked right-click context menu (total blocked actions: {count}).',
+    },
+    print: {
+        key: 'clipboardNotePrint',
+        fallback: 'Blocked print/save page shortcut (total blocked actions: {count}).',
+    },
+    screenshot: {
+        key: 'clipboardNoteScreenshot',
+        fallback: 'Blocked screenshot shortcut attempt (total blocked actions: {count}).',
+    },
+    shortcut: {
+        key: 'clipboardNoteShortcut',
+        fallback: 'Blocked restricted browser shortcut (total blocked actions: {count}).',
+    },
+    drop: {
+        key: 'clipboardNoteDrop',
+        fallback: 'Blocked external text or file drop into answer field (total blocked actions: {count}).',
+    },
+};
+
+const IMMEDIATE_CLIPBOARD_ACTIONS = ['paste', 'drop', 'screenshot'];
+const CLIPBOARD_SHORTCUT_ACTIONS = {v: 'paste', c: 'copy', x: 'cut', p: 'print', s: 'shortcut', u: 'shortcut'};
+const MAC_SCREENSHOT_KEYS = ['3', '4', '5'];
+const MAC_SCREENSHOT_CODES = ['Digit3', 'Digit4', 'Digit5'];
+
+/**
+ * Parses a boolean flag that defaults to true when omitted.
+ *
+ * @param {*} value Raw configuration value.
+ * @returns {boolean} Parsed boolean value.
+ */
+const parseBoolDefaultTrue = (value) => (value !== undefined ? Boolean(value) : true);
+
+/**
+ * Normalizes dynamic watermark identity metadata from configuration.
+ *
+ * @param {*} rawWatermark Raw watermark object from config.
+ * @param {number} fallbackAttemptId Attempt ID fallback.
+ * @returns {Object} Normalized watermark fields.
+ */
+const parseWatermarkConfig = (rawWatermark, fallbackAttemptId) => {
+    const src = (rawWatermark && typeof rawWatermark === 'object') ? rawWatermark : {};
+    return {
+        fullname: String(src.fullname || '').trim(),
+        username: String(src.username || '').trim(),
+        userid: Number(src.userid) || 0,
+        attemptid: Number(src.attemptid) || fallbackAttemptId,
+    };
+};
+
+/**
+ * Formats an audit note for a blocked clipboard or screenshot action.
+ *
+ * @param {string} actionKind Action category identifier.
+ * @param {number} totalCount Total blocked actions recorded in this session.
+ * @param {Object} strings Localized UI strings map.
+ * @returns {string} Formatted audit note.
+ */
+const formatClipboardBlockedNote = (actionKind, totalCount, strings) => {
+    const entry = Object.prototype.hasOwnProperty.call(CLIPBOARD_NOTE_DEFAULTS, actionKind)
+        ? CLIPBOARD_NOTE_DEFAULTS[actionKind]
+        : CLIPBOARD_NOTE_DEFAULTS.shortcut;
+    const template = strings[entry.key] || entry.fallback;
+    return template.replace('{count}', String(totalCount));
+};
+
+/**
+ * Persists the blocked clipboard counter to sessionStorage safely.
+ *
+ * @param {number} sessionid TriView session ID.
+ * @param {number} count Updated blocked action count.
+ */
+const persistClipboardCount = (sessionid, count) => {
+    try {
+        window.sessionStorage.setItem(`quizaccess_triview_clip_cnt_${sessionid}`, String(count));
+    } catch (err) {
+        // Ignore storage quota or private mode errors.
+    }
+};
+
+/**
+ * Checks whether a keyboard event represents the PrintScreen key.
+ *
+ * @param {KeyboardEvent} e Keyboard event.
+ * @returns {boolean} True when PrintScreen was pressed or released.
+ */
+const isPrintScreenKey = (e) => (
+    e.key === 'PrintScreen' || String(e.code || '') === 'PrintScreen' || e.keyCode === 44
+);
+
+/**
+ * Checks whether a modifier keydown combination matches an OS or browser screenshot shortcut.
+ *
+ * @param {KeyboardEvent} e Keyboard event.
+ * @param {string} key Lowercase event key.
+ * @param {string} code Event physical key code.
+ * @returns {boolean} True if the shortcut corresponds to a screenshot capture combo.
+ */
+const isScreenshotShortcut = (e, key, code) => {
+    if (!e.shiftKey) {
+        return false;
+    }
+    if (key === 's' || code === 'KeyS') {
+        return true;
+    }
+    return Boolean(
+        e.metaKey &&
+        (MAC_SCREENSHOT_KEYS.includes(key) || MAC_SCREENSHOT_CODES.includes(code))
+    );
+};
+
+/**
+ * Checks whether a keyboard event is the Shift+Insert paste shortcut.
+ *
+ * @param {KeyboardEvent} e Keyboard event.
+ * @param {string} code Event physical key code.
+ * @returns {boolean} True when Shift+Insert without Ctrl/Meta is pressed.
+ */
+const isShiftInsertPaste = (e, code) => Boolean(
+    e.shiftKey && !e.ctrlKey && !e.metaKey && (e.key === 'Insert' || code === 'Insert')
+);
+
 /**
  * Normalizes server-provided attempt guard configuration flags and defaults.
  *
@@ -1859,11 +1996,11 @@ const parseGuardConfig = (config) => {
     const reqScreen = Boolean(config.reqscreen);
     const reqSidecam = Boolean(config.reqsidecam);
     const reqAudio = Boolean(config.reqaudio);
-    const reqFocus = config.reqfocus !== undefined ? Boolean(config.reqfocus) : true;
-    const reqClipboard = config.reqclipboard !== undefined ? Boolean(config.reqclipboard) : true;
-    const reqAntiScreenshot = config.reqantiscreenshot !== undefined ? Boolean(config.reqantiscreenshot) : true;
-    const reqWatermark = config.reqwatermark !== undefined ? Boolean(config.reqwatermark) : true;
-    const reqNoTranslate = config.reqnotranslate !== undefined ? Boolean(config.reqnotranslate) : true;
+    const reqFocus = parseBoolDefaultTrue(config.reqfocus);
+    const reqClipboard = parseBoolDefaultTrue(config.reqclipboard);
+    const reqAntiScreenshot = parseBoolDefaultTrue(config.reqantiscreenshot);
+    const reqWatermark = parseBoolDefaultTrue(config.reqwatermark);
+    const reqNoTranslate = parseBoolDefaultTrue(config.reqnotranslate);
     const canUseMobileFallback = Boolean(config.canusemobilefallback);
     const isMobileDevice = isMobileOrTabletDevice();
     const initialFallbackMobile = resolveInitialMobileFallback(
@@ -1874,19 +2011,14 @@ const parseGuardConfig = (config) => {
         ? config.audiosensitivity
         : 'medium';
     const strings = config.strings || {};
-    const rawWatermark = (config.watermark && typeof config.watermark === 'object') ? config.watermark : {};
-    const watermark = {
-        fullname: String(rawWatermark.fullname || '').trim(),
-        username: String(rawWatermark.username || '').trim(),
-        userid: Number(rawWatermark.userid) || 0,
-        attemptid: Number(rawWatermark.attemptid) || (Number(config.attemptid) || 0),
-    };
+    const attemptid = Number(config.attemptid) || 0;
+    const watermark = parseWatermarkConfig(config.watermark, attemptid);
     const initialSidecamOk = !reqSidecam || Boolean(config.sidecampaired);
     const initialLockReason = resolveInitialLockReason(reqScreenEffective, initialSidecamOk, strings);
 
     return {
         cmid: Number(config.cmid) || 0,
-        attemptid: Number(config.attemptid) || 0,
+        attemptid,
         sessionid: Number(config.sessionid) || 0,
         reqWebcam,
         reqScreen,
@@ -3488,14 +3620,7 @@ export const init = (config) => {
         state.clipboardLastAt = now;
 
         state.clipboardTotalCount += 1;
-        try {
-            window.sessionStorage.setItem(
-                `quizaccess_triview_clip_cnt_${sessionid}`,
-                String(state.clipboardTotalCount)
-            );
-        } catch (err) {
-            // Ignore storage quota or private mode errors.
-        }
+        persistClipboardCount(sessionid, state.clipboardTotalCount);
 
         if (actionKind === 'screenshot') {
             showClipboardToast(
@@ -3505,7 +3630,7 @@ export const init = (config) => {
             showClipboardToast();
         }
 
-        const isImmediate = (actionKind === 'paste' || actionKind === 'drop' || actionKind === 'screenshot');
+        const isImmediate = IMMEDIATE_CLIPBOARD_ACTIONS.includes(actionKind);
         if (!isImmediate) {
             state.clipboardMinorCount += 1;
         }
@@ -3517,20 +3642,7 @@ export const init = (config) => {
         state.clipboardCooldownUntil = now + CLIPBOARD_COOLDOWN_MS;
         state.clipboardMinorCount = 0;
 
-        const noteMap = {
-            copy: strings.clipboardNoteCopy || 'Blocked copy attempt (total blocked actions: {count}).',
-            cut: strings.clipboardNoteCut || 'Blocked cut attempt (total blocked actions: {count}).',
-            paste: strings.clipboardNotePaste || 'Blocked paste attempt (total blocked actions: {count}).',
-            contextmenu: strings.clipboardNoteContextmenu || 'Blocked right-click context menu (total blocked actions: {count}).',
-            print: strings.clipboardNotePrint || 'Blocked print/save page shortcut (total blocked actions: {count}).',
-            screenshot: strings.clipboardNoteScreenshot ||
-                'Blocked screenshot shortcut attempt (total blocked actions: {count}).',
-            shortcut: strings.clipboardNoteShortcut || 'Blocked restricted browser shortcut (total blocked actions: {count}).',
-            drop: strings.clipboardNoteDrop ||
-                'Blocked external text or file drop into answer field (total blocked actions: {count}).',
-        };
-        const template = noteMap[actionKind] || noteMap.shortcut;
-        const humanNote = template.replace('{count}', String(state.clipboardTotalCount));
+        const humanNote = formatClipboardBlockedNote(actionKind, state.clipboardTotalCount, strings);
         logIncident('clipboard', 'clipboard_blocked', true, humanNote);
     };
 
@@ -3627,103 +3739,80 @@ export const init = (config) => {
                 }
                 handleClipboardBlocked('screenshot');
             };
+            const updateVeilForKeyDown = (e) => {
+                if (!reqAntiScreenshot) {
+                    return;
+                }
+                if (isProtectedModifierKey(e)) {
+                    activateModifierVeil(!e.repeat);
+                    return;
+                }
+                if (e.metaKey || e.ctrlKey || e.altKey) {
+                    activateModifierVeil(false);
+                    if (!isAnyModifierKey(e)) {
+                        state.modifierSawCompanionKey = true;
+                        if (Date.now() >= state.privacyVeilMinUntil) {
+                            state.privacyVeilLocked = false;
+                            hideVeilPrompt();
+                        }
+                    }
+                    return;
+                }
+                if (!isAnyModifierKey(e)) {
+                    dismissPrivacyVeil(false);
+                }
+            };
+            const handleModifierClipboardKey = (e, key) => {
+                if (!reqClipboard) {
+                    return false;
+                }
+                if (!e.shiftKey && key === 'a') {
+                    const rawTarget = e.target;
+                    const targetEl = (rawTarget && rawTarget.nodeType === 3) ? rawTarget.parentElement : rawTarget;
+                    if (!isEditorIframe && !isEditableElement(targetEl)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleClipboardBlocked('shortcut');
+                        return true;
+                    }
+                    return false;
+                }
+                const action = Object.prototype.hasOwnProperty.call(CLIPBOARD_SHORTCUT_ACTIONS, key)
+                    ? CLIPBOARD_SHORTCUT_ACTIONS[key]
+                    : null;
+                if (action) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleClipboardBlocked(action);
+                    return true;
+                }
+                return false;
+            };
             const onKeyDown = (e) => {
                 const key = String(e.key || '').toLowerCase();
                 const code = String(e.code || '');
-                if (reqAntiScreenshot && (e.key === 'PrintScreen' || code === 'PrintScreen' || e.keyCode === 44)) {
+                if (reqAntiScreenshot && isPrintScreenKey(e)) {
                     triggerScreenshotBlocked(e);
                     return;
                 }
-                if (reqAntiScreenshot) {
-                    if (isProtectedModifierKey(e)) {
-                        activateModifierVeil(!e.repeat);
-                    } else if (e.metaKey || e.ctrlKey || e.altKey) {
-                        activateModifierVeil(false);
-                        if (!isAnyModifierKey(e)) {
-                            state.modifierSawCompanionKey = true;
-                            if (Date.now() >= state.privacyVeilMinUntil) {
-                                state.privacyVeilLocked = false;
-                                hideVeilPrompt();
-                            }
-                        }
-                    } else if (!isAnyModifierKey(e)) {
-                        dismissPrivacyVeil(false);
-                    }
-                }
+                updateVeilForKeyDown(e);
                 if (e.metaKey || (e.ctrlKey && !e.altKey)) {
-                    if (reqAntiScreenshot && e.shiftKey && (key === 's' || code === 'KeyS')) {
+                    if (reqAntiScreenshot && isScreenshotShortcut(e, key, code)) {
                         triggerScreenshotBlocked(e);
                         return;
                     }
-                    if (
-                        reqAntiScreenshot &&
-                        e.metaKey &&
-                        e.shiftKey &&
-                        (
-                            key === '3' || key === '4' || key === '5' ||
-                            code === 'Digit3' || code === 'Digit4' || code === 'Digit5'
-                        )
-                    ) {
-                        triggerScreenshotBlocked(e);
+                    if (handleModifierClipboardKey(e, key)) {
                         return;
-                    }
-                    if (reqClipboard) {
-                        if (!e.shiftKey && key === 'a') {
-                            const rawTarget = e.target;
-                            const targetEl = (rawTarget && rawTarget.nodeType === 3) ? rawTarget.parentElement : rawTarget;
-                            if (!isEditorIframe && !isEditableElement(targetEl)) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                handleClipboardBlocked('shortcut');
-                                return;
-                            }
-                        }
-                        if (key === 'v') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleClipboardBlocked('paste');
-                            return;
-                        }
-                        if (key === 'c') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleClipboardBlocked('copy');
-                            return;
-                        }
-                        if (key === 'x') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleClipboardBlocked('cut');
-                            return;
-                        }
-                        if (key === 'p') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleClipboardBlocked('print');
-                            return;
-                        }
-                        if (key === 's' || key === 'u') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleClipboardBlocked('shortcut');
-                            return;
-                        }
                     }
                 }
-                if (
-                    reqClipboard &&
-                    e.shiftKey &&
-                    !e.ctrlKey &&
-                    !e.metaKey &&
-                    (e.key === 'Insert' || code === 'Insert')
-                ) {
+                if (reqClipboard && isShiftInsertPaste(e, code)) {
                     e.preventDefault();
                     e.stopPropagation();
                     handleClipboardBlocked('paste');
                 }
             };
             const onKeyUp = (e) => {
-                if (e.key === 'PrintScreen' || e.code === 'PrintScreen' || e.keyCode === 44) {
+                if (isPrintScreenKey(e)) {
                     triggerScreenshotBlocked(e);
                     return;
                 }

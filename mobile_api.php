@@ -210,14 +210,8 @@ switch ($action) {
                 : format_string($quiz->name, true);
         }
 
-        $alreadyclaimed = ((int) $session->mobilepaired === 1) ||
-            session_manager::has_sidecam_image_capture((int) $session->id);
         if (!$pcactive) {
             session_manager::suspend_mobile_for_pc_absence($session, $now);
-        }
-        $sessiontoken = null;
-        if ($alreadyclaimed) {
-            $sessiontoken = session_manager::rotate_exclusive_mobile_token($session, $now);
         }
 
         $response = [
@@ -232,9 +226,6 @@ switch ($action) {
             'shotinterval' => (int) $cfg->shotinterval,
             'quizname' => $quizname,
         ];
-        if ($sessiontoken !== null) {
-            $response['sessiontoken'] = $sessiontoken;
-        }
         quizaccess_triview_mobile_json(200, $response);
         break;
 
@@ -393,7 +384,6 @@ switch ($action) {
 
         if ($session->tokenhash !== $usedhash) {
             session_manager::promote_token_hash($session, $usedhash);
-            session_manager::clear_grace_tokens((int) $session->id, (int) $session->userid);
         }
         $update = (object) [
             'id' => (int) $session->id,
@@ -475,7 +465,6 @@ switch ($action) {
         if ($cameraactive) {
             if ($session->tokenhash !== $usedhash) {
                 session_manager::promote_token_hash($session, $usedhash);
-                session_manager::clear_grace_tokens((int) $session->id, (int) $session->userid);
             }
             $newstatus = (string) $session->status;
             if (

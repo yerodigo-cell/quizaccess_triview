@@ -88,6 +88,7 @@
     var isStandby = false;
     var resumingFromStandby = false;
     var heartbeatInFlight = false;
+    var pairingInFlight = false;
     var terminated = false;
 
     var BANNER_ICONS = {
@@ -341,11 +342,20 @@
         return "";
     }
 
+    var initialHashToken = extractHashToken();
+    var openedFromQr = isValidToken(initialHashToken);
     var resolvedToken = resolveInitialToken();
     if (resolvedToken) {
         setActiveToken(resolvedToken);
     }
-    clearTokenFromAddressBar();
+
+    window.addEventListener("hashchange", function() {
+        var nextHashToken = extractHashToken();
+        if (isValidToken(nextHashToken) && nextHashToken !== CFG.token) {
+            setActiveToken(nextHashToken);
+            window.location.reload();
+        }
+    });
 
     function terminateSession(isCompleted, customErrorMsg) {
         if (terminated) {
@@ -544,8 +554,9 @@
     }
 
     function postAction(action, blob) {
+        var sentToken = CFG.token;
         var fd = new FormData();
-        fd.append("t", CFG.token);
+        fd.append("t", sentToken);
         fd.append("action", action);
         fd.append("cameraactive", isCameraActive() ? "1" : "0");
         if (blob) {
@@ -564,6 +575,9 @@
                     return data;
                 }
                 if (response.status === 401 && data && data.error === "invalid_token") {
+                    if (sentToken !== CFG.token || (action !== "pair_test" && pairingInFlight)) {
+                        return {ok: false, stale: true};
+                    }
                     terminateSession(false, data.message || CFG.strings.errorInvalidToken);
                     return data;
                 }
@@ -579,13 +593,14 @@
     }
 
     function postJsonHeartbeat(cameraActiveFlag) {
+        var sentToken = CFG.token;
         return fetch(CFG.apiUrl, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json"
             },
             body: JSON.stringify({
-                t: CFG.token,
+                t: sentToken,
                 action: "heartbeat",
                 cameraactive: cameraActiveFlag ? 1 : 0
             }),
@@ -598,6 +613,9 @@
                     return data;
                 }
                 if (response.status === 401 && data && data.error === "invalid_token") {
+                    if (sentToken !== CFG.token || pairingInFlight) {
+                        return {ok: false, stale: true};
+                    }
                     terminateSession(false, data.message || CFG.strings.errorInvalidToken);
                     return data;
                 }
@@ -695,6 +713,7 @@
             if (terminated || isStandby) {
                 return null;
             }
+            pairingInFlight = true;
             return waitForVideoReady().then(function() {
                 return captureWebPBlob();
             }).then(function(blob) {
@@ -709,6 +728,7 @@
                     return;
                 }
                 if (pairData.ok) {
+                    openedFromQr = false;
                     isPaired = true;
                     isDisconnectedState = false;
                     flashCaptureSuccess();
@@ -725,6 +745,7 @@
                 syncInitOverlay();
             }
         }).finally(function() {
+            pairingInFlight = false;
             resumingFromStandby = false;
             testBtn.disabled = false;
         });
@@ -818,6 +839,7 @@
             !CFG.token ||
             document.visibilityState === "hidden" ||
             heartbeatInFlight ||
+            pairingInFlight ||
             resumingFromStandby
         ) {
             return;
@@ -898,6 +920,10 @@
     }
 
     testBtn.addEventListener("click", function() {
+        if (pairingInFlight || terminated) {
+            return;
+        }
+        pairingInFlight = true;
         testBtn.disabled = true;
         setBadge("pending", CFG.strings.connecting);
         setBanner("info", CFG.strings.connecting);
@@ -919,6 +945,7 @@
                 return;
             }
             if (data.ok) {
+                openedFromQr = false;
                 isPaired = true;
                 isDisconnectedState = false;
                 flashCaptureSuccess();
@@ -933,6 +960,7 @@
                 setBanner("error", (err && err.message) ? err.message : CFG.strings.errorUpload);
             }
         }).finally(function() {
+            pairingInFlight = false;
             testBtn.disabled = false;
         });
     });
@@ -1000,6 +1028,56 @@
     });
 
     function bootMonitoring() {
+        if (isPaired && openedFromQr) {
+            startCamera().then(function() {
+                if (terminated || isStandby) {
+                    stopCamera();
+                    return null;
+                }
+                pairingInFlight = true;
+                return waitForVideoReady().then(function() {
+                    return captureWebPBlob();
+                }).then(function(blob) {
+                    isDisconnectedState = false;
+                    return postAction("pair_test", blob);
+                }).then(function(pairData) {
+                    if (terminated || !pairData) {
+                        return;
+                    }
+                    if (pairData.standby || pairData.pcactive === false) {
+                        enterStandby();
+                        return;
+                    }
+                    if (pairData.ok) {
+                        openedFromQr = false;
+                        isPaired = true;
+                        isDisconnectedState = false;
+                        flashCaptureSuccess();
+                        heartbeatStatus.textContent = CFG.strings.heartbeatOk;
+                        setTileState(heartbeatTile, "ok");
+                        startHeartbeatLoop();
+                        updateSessionUI(pairData);
+                    }
+                }).catch(function() {
+                    if (!terminated && !isStandby) {
+                        isPaired = false;
+                        syncInitOverlay();
+                        startHeartbeatLoop();
+                    }
+                }).finally(function() {
+                    pairingInFlight = false;
+                });
+            }).catch(function() {
+                if (!terminated && !isStandby) {
+                    isPaired = false;
+                    syncInitOverlay();
+                    startHeartbeatLoop();
+                }
+            });
+            requestWakeLock();
+            return;
+        }
+
         startHeartbeatLoop();
         startCamera().then(function() {
             if (terminated || isStandby) {
@@ -1034,10 +1112,7 @@
         return;
     }
 
-    if (CFG.needsInit) {
-        testBtn.disabled = true;
-        setBadge("pending", CFG.strings.connecting);
-        setBanner("info", CFG.strings.connecting);
+    function runInit(attempt) {
         fetch(CFG.apiUrl, {
             method: "POST",
             headers: {"Content-Type": "application/json"},
@@ -1061,6 +1136,7 @@
             if (data.sessiontoken) {
                 setActiveToken(data.sessiontoken);
             }
+            clearTokenFromAddressBar();
             isPaired = Boolean(data.mobilepaired);
             sessionStatus = data.status || "preflight";
             shotIntervalSec = Math.max(10, Number(data.shotinterval) || 30);
@@ -1082,9 +1158,25 @@
             setBanner("info", CFG.strings.pairingStep);
             bootMonitoring();
         }).catch(function() {
-            terminateSession(false, CFG.strings.errorInvalidToken);
+            if (attempt < 1 && !terminated) {
+                window.setTimeout(function() {
+                    if (!terminated) {
+                        runInit(attempt + 1);
+                    }
+                }, 600);
+                return;
+            }
+            terminateSession(false, CFG.strings.heartbeatLost || CFG.strings.errorUpload);
         });
+    }
+
+    if (CFG.needsInit) {
+        testBtn.disabled = true;
+        setBadge("pending", CFG.strings.connecting);
+        setBanner("info", CFG.strings.connecting);
+        runInit(0);
     } else {
+        clearTokenFromAddressBar();
         bootMonitoring();
     }
 })();

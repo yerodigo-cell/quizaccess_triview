@@ -156,6 +156,7 @@ class session_manager {
         if ($resolvedlang !== '') {
             $params['lang'] = $resolvedlang;
         }
+        $params['r'] = bin2hex(random_bytes(6));
         $url = new \moodle_url('/mod/quiz/accessrule/triview/mobile.php', $params, 't=' . $rawtoken);
         return $url->out(false);
     }

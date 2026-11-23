@@ -84,15 +84,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
     ]);
 }
 
-$ipbucket = 'invip_' . md5(getremoteaddr());
-if (session_manager::is_rate_limited($ipbucket, 40)) {
-    quizaccess_triview_mobile_json(429, [
-        'ok' => false,
-        'error' => 'rate_limited',
-        'message' => get_string('error_rate_limited', 'quizaccess_triview'),
-    ]);
-}
-
 $maxjsonbytes = 786432;
 $contentlength = isset($_SERVER['CONTENT_LENGTH']) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
 if ($contentlength > $maxjsonbytes) {
@@ -143,6 +134,14 @@ if (!empty($lang) && function_exists('force_current_language')) {
 
 $session = session_manager::get_session_by_raw_token((string) $token);
 if (!$session) {
+    $ipbucket = 'invip_' . md5(getremoteaddr());
+    if (session_manager::is_rate_limited($ipbucket, 40)) {
+        quizaccess_triview_mobile_json(429, [
+            'ok' => false,
+            'error' => 'rate_limited',
+            'message' => get_string('error_rate_limited', 'quizaccess_triview'),
+        ]);
+    }
     session_manager::consume_rate_limit($ipbucket, 40, 60);
     quizaccess_triview_mobile_json(401, [
         'ok' => false,
@@ -192,22 +191,10 @@ $pcactive = session_manager::is_pc_active($session, $now);
 
 switch ($action) {
     case 'init':
-        if (!session_manager::consume_rate_limit('mob_init_' . (int) $session->id, 20, 60)) {
-            quizaccess_triview_mobile_json(429, [
-                'ok' => false,
-                'error' => 'rate_limited',
-                'message' => get_string('error_rate_limited', 'quizaccess_triview'),
-            ]);
-        }
-
         $quizname = '';
         $quiz = $DB->get_record('quiz', ['id' => (int) $session->quizid], 'id, name');
         if ($quiz) {
-            $cm = get_coursemodule_from_instance('quiz', (int) $quiz->id, 0, false, IGNORE_MISSING);
-            $quizcontext = $cm ? context_module::instance((int) $cm->id, IGNORE_MISSING) : null;
-            $quizname = $quizcontext
-                ? format_string($quiz->name, true, ['context' => $quizcontext])
-                : format_string($quiz->name, true);
+            $quizname = trim(strip_tags((string) $quiz->name));
         }
 
         if (!$pcactive) {
@@ -334,14 +321,6 @@ switch ($action) {
         break;
 
     case 'heartbeat':
-        if (!session_manager::consume_rate_limit('mob_hb_' . (int) $session->id, 35, 60)) {
-            quizaccess_triview_mobile_json(429, [
-                'ok' => false,
-                'error' => 'rate_limited',
-                'message' => get_string('error_rate_limited', 'quizaccess_triview'),
-            ]);
-        }
-
         if (!$pcactive) {
             session_manager::suspend_mobile_for_pc_absence($session, $now);
             quizaccess_triview_mobile_json(200, [

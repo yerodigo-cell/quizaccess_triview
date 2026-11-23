@@ -47,7 +47,6 @@ if (!empty($lang) && function_exists('force_current_language')) {
 
 $token = optional_param('t', '', PARAM_RAW_TRIMMED);
 $needsinit = ($token === '');
-$ipbucket = 'invip_' . md5(getremoteaddr());
 $session = null;
 
 $quizname = '';
@@ -56,12 +55,13 @@ $stateerror = '';
 $isfinished = false;
 
 if (!$needsinit) {
-    if (session_manager::is_rate_limited($ipbucket, 40)) {
-        http_response_code(429);
-        $stateerror = get_string('error_rate_limited', 'quizaccess_triview');
-    } else {
-        $session = session_manager::get_session_by_raw_token($token);
-        if (!$session) {
+    $session = session_manager::get_session_by_raw_token($token);
+    if (!$session) {
+        $ipbucket = 'invip_' . md5(getremoteaddr());
+        if (session_manager::is_rate_limited($ipbucket, 40)) {
+            http_response_code(429);
+            $stateerror = get_string('error_rate_limited', 'quizaccess_triview');
+        } else {
             session_manager::consume_rate_limit($ipbucket, 40, 60);
         }
     }
@@ -81,11 +81,7 @@ if (!$needsinit && $stateerror === '') {
         session_manager::sync_session_with_attempt($session);
         $quiz = $DB->get_record('quiz', ['id' => (int) $session->quizid], 'id, name');
         if ($quiz) {
-            $cm = get_coursemodule_from_instance('quiz', (int) $quiz->id, 0, false, IGNORE_MISSING);
-            $quizcontext = $cm ? context_module::instance((int) $cm->id, IGNORE_MISSING) : null;
-            $quizname = $quizcontext
-                ? format_string($quiz->name, true, ['context' => $quizcontext])
-                : format_string($quiz->name, true);
+            $quizname = trim(strip_tags((string) $quiz->name));
         }
         $cfg = session_manager::get_quiz_config((int) $session->quizid);
 
@@ -111,7 +107,7 @@ $jsurl = (new moodle_url('/mod/quiz/accessrule/triview/mobile/mobile.js', ['v' =
 
 $jsconfig = [
     'token' => $session ? $token : '',
-    'needsInit' => true,
+    'needsInit' => $needsinit,
     'apiUrl' => $apiurl,
     'shotInterval' => $cfg ? (int) $cfg->shotinterval : 30,
     'initialStatus' => $session ? (string) $session->status : ($needsinit ? 'preflight' : 'expired'),

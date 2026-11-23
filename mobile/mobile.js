@@ -36,6 +36,10 @@
     }
     var TOKEN_STORAGE_KEY = "quizaccess_triview_mobile_tok";
     var HEARTBEAT_MS = 4000;
+    var STANDBY_HEARTBEAT_MS = 2000;
+    var INIT_TIMEOUT_MS = 8000;
+    var HEARTBEAT_TIMEOUT_MS = 8000;
+    var UPLOAD_TIMEOUT_MS = 15000;
     var LANDSCAPE_IDEAL_W = 1280;
     var LANDSCAPE_IDEAL_H = 720;
     var PORTRAIT_IDEAL_W = 640;
@@ -82,8 +86,10 @@
     var captureCount = 0;
     var flashTimer = null;
     var heartbeatTimer = null;
+    var heartbeatIntervalMs = HEARTBEAT_MS;
     var captureTimer = null;
     var muteRecoveryTimer = null;
+    var cameraStartPromise = null;
     var isDisconnectedState = false;
     var isStandby = false;
     var resumingFromStandby = false;
@@ -441,17 +447,28 @@
         };
     }
 
-    function startCamera() {
+    function startCamera(forceRestart) {
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
             setBanner("error", CFG.strings.errorCamera);
             return Promise.reject(new Error("getUserMedia unavailable"));
         }
+        if (!forceRestart) {
+            if (stream && isCameraActive()) {
+                return Promise.resolve();
+            }
+            if (cameraStartPromise) {
+                return cameraStartPromise;
+            }
+        }
         stopCamera();
-        return navigator.mediaDevices.getUserMedia({
+        var pendingPromise = navigator.mediaDevices.getUserMedia({
             video: getCameraVideoConstraints(),
             audio: false
         }).then(function(mediaStream) {
-            if (terminated) {
+            if (cameraStartPromise === pendingPromise) {
+                cameraStartPromise = null;
+            }
+            if (terminated || isStandby || (cameraStartPromise && cameraStartPromise !== pendingPromise)) {
                 mediaStream.getTracks().forEach(function(t) {
                     try {
                         t.stop();
@@ -503,18 +520,25 @@
             }
 
             return video.play().catch(function() {}).then(function() {
-                if (!terminated && isCameraActive()) {
+                if (!terminated && !isStandby && isCameraActive()) {
                     startHeartbeatLoop();
                 }
             });
         }).catch(function(err) {
-            setBanner("error", CFG.strings.errorCamera);
+            if (cameraStartPromise === pendingPromise) {
+                cameraStartPromise = null;
+            }
+            if (!terminated && !isStandby && !testBtn.disabled) {
+                setBanner("error", CFG.strings.errorCamera);
+            }
             syncInitOverlay();
-            if (isPaired && !terminated) {
+            if (isPaired && !terminated && !isStandby) {
                 sendDisconnect();
             }
             throw err;
         });
+        cameraStartPromise = pendingPromise;
+        return pendingPromise;
     }
 
     function captureWebPBlob() {
@@ -552,6 +576,30 @@
         });
     }
 
+    function fetchWithTimeout(url, options, timeoutMs) {
+        if (typeof window.AbortController !== "function" || !timeoutMs || timeoutMs <= 0) {
+            return fetch(url, options);
+        }
+        var controller = new window.AbortController();
+        var timer = window.setTimeout(function() {
+            controller.abort();
+        }, timeoutMs);
+        var reqOptions = {};
+        if (options) {
+            Object.keys(options).forEach(function(k) {
+                reqOptions[k] = options[k];
+            });
+        }
+        reqOptions.signal = controller.signal;
+        return fetch(url, reqOptions).then(function(res) {
+            window.clearTimeout(timer);
+            return res;
+        }, function(err) {
+            window.clearTimeout(timer);
+            throw err;
+        });
+    }
+
     function postAction(action, blob) {
         var sentToken = CFG.token;
         var fd = new FormData();
@@ -562,12 +610,12 @@
             var ext = blob.type === "image/jpeg" ? "jpg" : "webp";
             fd.append("image", blob, "capture." + ext);
         }
-        return fetch(CFG.apiUrl, {
+        return fetchWithTimeout(CFG.apiUrl, {
             method: "POST",
             body: fd,
             credentials: "omit",
             cache: "no-store"
-        }).then(function(response) {
+        }, UPLOAD_TIMEOUT_MS).then(function(response) {
             return response.json().then(function(data) {
                 if (data && data.expired) {
                     terminateSession(data.status === "finished", data.message);
@@ -593,7 +641,7 @@
 
     function postJsonHeartbeat(cameraActiveFlag) {
         var sentToken = CFG.token;
-        return fetch(CFG.apiUrl, {
+        return fetchWithTimeout(CFG.apiUrl, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json"
@@ -605,7 +653,7 @@
             }),
             credentials: "omit",
             cache: "no-store"
-        }).then(function(response) {
+        }, HEARTBEAT_TIMEOUT_MS).then(function(response) {
             return response.json().then(function(data) {
                 if (data && data.expired) {
                     terminateSession(data.status === "finished", data.message);
@@ -679,7 +727,7 @@
         }
         document.body.classList.add("tv-state-page");
         window.scrollTo(0, 0);
-        startHeartbeatLoop();
+        startHeartbeatLoop(STANDBY_HEARTBEAT_MS);
     }
 
     function resumeFromStandby(data) {
@@ -708,34 +756,53 @@
         setBanner("info", CFG.strings.connecting);
         syncInitOverlay();
         requestWakeLock();
-        startCamera().then(function() {
+        startCamera(false).then(function() {
             if (terminated || isStandby) {
                 return null;
             }
             pairingInFlight = true;
-            return waitForVideoReady().then(function() {
-                return captureWebPBlob();
-            }).then(function(blob) {
-                isDisconnectedState = false;
-                return postAction("pair_test", blob);
-            }).then(function(pairData) {
-                if (terminated || !pairData) {
-                    return;
+            return postJsonHeartbeat(true).then(function(hbData) {
+                if (terminated || !hbData) {
+                    return null;
                 }
-                if (pairData.standby || pairData.pcactive === false) {
+                if (hbData.standby || hbData.pcactive === false) {
                     enterStandby();
-                    return;
+                    return null;
                 }
-                if (pairData.ok) {
+                if (hbData.ok && hbData.mobilepaired) {
                     openedFromQr = false;
                     isPaired = true;
                     isDisconnectedState = false;
-                    flashCaptureSuccess();
                     heartbeatStatus.textContent = CFG.strings.heartbeatOk;
                     setTileState(heartbeatTile, "ok");
-                    startHeartbeatLoop();
-                    updateSessionUI(pairData);
+                    startHeartbeatLoop(HEARTBEAT_MS);
+                    updateSessionUI(hbData);
+                    return null;
                 }
+                return waitForVideoReady().then(function() {
+                    return captureWebPBlob();
+                }).then(function(blob) {
+                    isDisconnectedState = false;
+                    return postAction("pair_test", blob);
+                }).then(function(pairData) {
+                    if (terminated || !pairData) {
+                        return;
+                    }
+                    if (pairData.standby || pairData.pcactive === false) {
+                        enterStandby();
+                        return;
+                    }
+                    if (pairData.ok) {
+                        openedFromQr = false;
+                        isPaired = true;
+                        isDisconnectedState = false;
+                        flashCaptureSuccess();
+                        heartbeatStatus.textContent = CFG.strings.heartbeatOk;
+                        setTileState(heartbeatTile, "ok");
+                        startHeartbeatLoop(HEARTBEAT_MS);
+                        updateSessionUI(pairData);
+                    }
+                });
             });
         }).catch(function() {
             if (!terminated && !isStandby) {
@@ -879,16 +946,22 @@
         });
     }
 
-    function startHeartbeatLoop() {
+    function startHeartbeatLoop(intervalMs) {
+        var targetMs = (intervalMs && intervalMs > 0) ? intervalMs : (isStandby ? STANDBY_HEARTBEAT_MS : HEARTBEAT_MS);
         if (heartbeatTimer !== null) {
-            return;
+            if (heartbeatIntervalMs === targetMs) {
+                return;
+            }
+            window.clearInterval(heartbeatTimer);
+            heartbeatTimer = null;
         }
-        heartbeatTimer = window.setInterval(sendHeartbeat, HEARTBEAT_MS);
+        heartbeatIntervalMs = targetMs;
+        heartbeatTimer = window.setInterval(sendHeartbeat, heartbeatIntervalMs);
     }
 
     function switchCamera() {
         facingMode = facingMode === "environment" ? "user" : "environment";
-        return startCamera().then(function() {
+        return startCamera(true).then(function() {
             if (!terminated && isPaired && isCameraActive()) {
                 sendHeartbeat();
             }
@@ -927,7 +1000,7 @@
         setBadge("pending", CFG.strings.connecting);
         setBanner("info", CFG.strings.connecting);
         requestWakeLock();
-        var camPromise = stream ? Promise.resolve() : startCamera();
+        var camPromise = (stream && isCameraActive()) ? Promise.resolve() : startCamera(false);
         camPromise.then(function() {
             return waitForVideoReady();
         }).then(function() {
@@ -1003,7 +1076,7 @@
                     if (isCameraActive()) {
                         sendHeartbeat();
                     } else {
-                        startCamera().then(function() {
+                        startCamera(true).then(function() {
                             if (!terminated && !isStandby && isCameraActive()) {
                                 sendHeartbeat();
                             }
@@ -1011,7 +1084,7 @@
                     }
                 }, 600);
             } else {
-                startCamera().then(function() {
+                startCamera(true).then(function() {
                     if (!terminated && !isStandby && isCameraActive()) {
                         sendHeartbeat();
                     }
@@ -1028,7 +1101,7 @@
 
     function bootMonitoring() {
         if (isPaired && openedFromQr) {
-            startCamera().then(function() {
+            startCamera(false).then(function() {
                 if (terminated || isStandby) {
                     stopCamera();
                     return null;
@@ -1054,14 +1127,14 @@
                         flashCaptureSuccess();
                         heartbeatStatus.textContent = CFG.strings.heartbeatOk;
                         setTileState(heartbeatTile, "ok");
-                        startHeartbeatLoop();
+                        startHeartbeatLoop(HEARTBEAT_MS);
                         updateSessionUI(pairData);
                     }
                 }).catch(function() {
                     if (!terminated && !isStandby) {
                         isPaired = false;
                         syncInitOverlay();
-                        startHeartbeatLoop();
+                        startHeartbeatLoop(HEARTBEAT_MS);
                     }
                 }).finally(function() {
                     pairingInFlight = false;
@@ -1070,21 +1143,21 @@
                 if (!terminated && !isStandby) {
                     isPaired = false;
                     syncInitOverlay();
-                    startHeartbeatLoop();
+                    startHeartbeatLoop(HEARTBEAT_MS);
                 }
             });
             requestWakeLock();
             return;
         }
 
-        startHeartbeatLoop();
-        startCamera().then(function() {
+        startHeartbeatLoop(HEARTBEAT_MS);
+        startCamera(false).then(function() {
             if (terminated || isStandby) {
                 stopCamera();
                 return;
             }
             if (isPaired) {
-                startHeartbeatLoop();
+                startHeartbeatLoop(HEARTBEAT_MS);
                 if (!terminated && isCameraActive() && document.visibilityState !== "hidden") {
                     sendHeartbeat();
                 }
@@ -1112,13 +1185,13 @@
     }
 
     function runInit(attempt) {
-        fetch(CFG.apiUrl, {
+        fetchWithTimeout(CFG.apiUrl, {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({t: CFG.token, action: "init"}),
             credentials: "omit",
             cache: "no-store"
-        }).then(function(response) {
+        }, INIT_TIMEOUT_MS).then(function(response) {
             return response.json().then(function(data) {
                 return {status: response.status, ok: response.ok, data: data};
             });
@@ -1157,12 +1230,12 @@
             setBanner("info", CFG.strings.pairingStep);
             bootMonitoring();
         }).catch(function() {
-            if (attempt < 1 && !terminated) {
+            if (attempt < 2 && !terminated) {
                 window.setTimeout(function() {
                     if (!terminated) {
                         runInit(attempt + 1);
                     }
-                }, 600);
+                }, 400);
                 return;
             }
             terminateSession(false, CFG.strings.heartbeatLost || CFG.strings.errorUpload);
@@ -1173,6 +1246,10 @@
         testBtn.disabled = true;
         setBadge("pending", CFG.strings.connecting);
         setBanner("info", CFG.strings.connecting);
+        requestWakeLock();
+        startCamera(false).catch(function() {
+            // Keep camera activation overlay ready if permission requires user gesture.
+        });
         runInit(0);
     } else {
         clearTokenFromAddressBar();

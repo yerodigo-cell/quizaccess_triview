@@ -23,7 +23,9 @@
 
 import Ajax from 'core/ajax';
 
-const POLL_INTERVAL_MS = 3000;
+const POLL_INTERVAL_MS = 2000;
+const PREFLIGHT_CREATE_TIMEOUT_MS = 12000;
+const PREFLIGHT_POLL_TIMEOUT_MS = 10000;
 
 /**
  * Detects whether the current browser is running on a mobile phone or tablet device.
@@ -609,7 +611,7 @@ export const init = (config) => {
         leaveSignalSent = true;
         const url = `${M.cfg.wwwroot}/lib/ajax/service.php` +
             `?sesskey=${encodeURIComponent(M.cfg.sesskey)}` +
-            `&info=quizaccess_triview_leave_attempt`;
+            `&info=quizaccess_triview_leave_attempt&nosessionupdate=true`;
         const body = JSON.stringify([{
             index: 0,
             methodname: 'quizaccess_triview_leave_attempt',
@@ -652,10 +654,16 @@ export const init = (config) => {
             };
 
             // Wrap jQuery.Deferred returned by core/ajax into a native ES6 Promise before chaining .finally().
-            return Promise.resolve(Ajax.call([{
-                methodname: 'quizaccess_triview_create_session',
-                args,
-            }])[0]).then((res) => {
+            return Promise.resolve(Ajax.call(
+                [{
+                    methodname: 'quizaccess_triview_create_session',
+                    args,
+                }],
+                true,
+                true,
+                true,
+                PREFLIGHT_CREATE_TIMEOUT_MS
+            )[0]).then((res) => {
                 sessionId = Number(res.sessionid) || sessionId;
                 root.dataset.sessionid = String(sessionId);
                 if (canUseMobileFallback && res.isfallbackmobile) {
@@ -718,13 +726,19 @@ export const init = (config) => {
         pollInFlight = true;
 
         // Wrap jQuery.Deferred returned by core/ajax into a native ES6 Promise before chaining .finally().
-        Promise.resolve(Ajax.call([{
-            methodname: 'quizaccess_triview_get_session_status',
-            args: {
-                cmid: Number(cmid),
-                sessionid: Number(sessionId),
-            },
-        }])[0]).then((res) => {
+        Promise.resolve(Ajax.call(
+            [{
+                methodname: 'quizaccess_triview_get_session_status',
+                args: {
+                    cmid: Number(cmid),
+                    sessionid: Number(sessionId),
+                },
+            }],
+            true,
+            true,
+            true,
+            PREFLIGHT_POLL_TIMEOUT_MS
+        )[0]).then((res) => {
             if (res.expired) {
                 mobileOk = false;
                 setStepState('mobile', 'error', strings.pending, strings.sessionExpired);

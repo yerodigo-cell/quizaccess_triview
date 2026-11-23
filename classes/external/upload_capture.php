@@ -95,6 +95,9 @@ class upload_capture extends external_api {
             throw new \required_capability_exception($context, 'mod/quiz:attempt', 'nopermissions', '');
         }
 
+        // Release PHP session lock early so capture uploads never stall concurrent exam requests.
+        \core\session\manager::write_close();
+
         if (!in_array($params['sourcetype'], ['webcam', 'screen', 'audio', 'focus'], true)) {
             throw new \invalid_parameter_exception('Invalid sourcetype; expected webcam, screen, audio, or focus.');
         }

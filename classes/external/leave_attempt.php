@@ -77,6 +77,9 @@ class leave_attempt extends external_api {
             throw new \required_capability_exception($context, 'mod/quiz:attempt', 'nopermissions', '');
         }
 
+        // Release PHP session lock early so unload beacons never block the next page navigation.
+        \core\session\manager::write_close();
+
         $cfg = session_manager::get_quiz_config((int) $cm->instance);
         if (empty($cfg->enabled)) {
             throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');

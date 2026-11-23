@@ -69,6 +69,9 @@ class get_session_status extends external_api {
             throw new \required_capability_exception($context, 'mod/quiz:attempt', 'nopermissions', '');
         }
 
+        // Release PHP session lock early so concurrent polls and exam navigation never serialize.
+        \core\session\manager::write_close();
+
         $cfg = session_manager::get_quiz_config((int) $cm->instance);
         if (empty($cfg->enabled)) {
             throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');

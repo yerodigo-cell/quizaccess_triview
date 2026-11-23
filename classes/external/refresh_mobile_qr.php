@@ -81,6 +81,9 @@ class refresh_mobile_qr extends external_api {
             throw new \required_capability_exception($context, 'mod/quiz:attempt', 'nopermissions', '');
         }
 
+        // Release PHP session lock early so QR generation does not block concurrent exam requests.
+        \core\session\manager::write_close();
+
         $cfg = session_manager::get_quiz_config((int) $cm->instance);
         if (empty($cfg->enabled)) {
             throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');

@@ -34,6 +34,7 @@ const PC_PRESENCE_POLL_MS = 10000;
 const SIDECAM_TOLERANCE_SEC = 12;
 const SIDECAM_QR_TIMEOUT_MS = 12000;
 const SIDECAM_POLL_TIMEOUT_MS = 10000;
+const UPLOAD_TIMEOUT_MS = 15000;
 const SIDECAM_QR_RETRY_COOLDOWN_MS = 15000;
 const FIRST_CAPTURE_DELAY_MS = 1500;
 const WEBP_QUALITY = 0.6;
@@ -1989,6 +1990,34 @@ const isShiftInsertPaste = (e, code) => Boolean(
 );
 
 /**
+ * Strips TriView's own dynamic state classes from a classList string so external class changes remain detectable.
+ *
+ * @param {string} rawClass Raw element className value.
+ * @returns {string} Space-joined non-TriView class names.
+ */
+const normalizeNonTriviewClasses = (rawClass) => String(rawClass || '')
+    .trim()
+    .split(/\s+/)
+    .filter((cls) => cls && !cls.startsWith('quizaccess-triview-'))
+    .join(' ');
+
+/**
+ * Checks whether a MutationRecord reflects only TriView toggling its own CSS state classes on document.body.
+ *
+ * @param {MutationRecord} mutation Observed DOM attribute mutation.
+ * @returns {boolean} True when only quizaccess-triview-* classes changed on document.body.
+ */
+const isTriviewOnlyBodyClassMutation = (mutation) => {
+    if (!mutation || mutation.type !== 'attributes' || mutation.attributeName !== 'class') {
+        return false;
+    }
+    if (!document.body || mutation.target !== document.body) {
+        return false;
+    }
+    return normalizeNonTriviewClasses(mutation.oldValue) === normalizeNonTriviewClasses(document.body.className);
+};
+
+/**
  * Normalizes server-provided attempt guard configuration flags and defaults.
  *
  * @param {Object} config Raw configuration passed from PHP.
@@ -2614,18 +2643,24 @@ export const init = (config) => {
         if (state.destroyed) {
             return Promise.resolve();
         }
-        return Promise.resolve(Ajax.call([{
-            methodname: 'quizaccess_triview_log_incident',
-            args: {
-                cmid,
-                sessionid,
-                sourcetype: sourceType,
-                eventtype: eventType,
-                notes,
-                incidentflag: Boolean(isIncident),
-                attemptid,
-            },
-        }])[0]).catch((err) => {
+        return Promise.resolve(Ajax.call(
+            [{
+                methodname: 'quizaccess_triview_log_incident',
+                args: {
+                    cmid,
+                    sessionid,
+                    sourcetype: sourceType,
+                    eventtype: eventType,
+                    notes,
+                    incidentflag: Boolean(isIncident),
+                    attemptid,
+                },
+            }],
+            true,
+            true,
+            true,
+            UPLOAD_TIMEOUT_MS
+        )[0]).catch((err) => {
             window.console.error('[quizaccess_triview] quizaccess_triview_log_incident failed:', err);
         });
     };
@@ -2634,18 +2669,24 @@ export const init = (config) => {
         if (state.destroyed || !videoEl) {
             return Promise.resolve(null);
         }
-        return captureFrameAsWebP(videoEl, sourceType).then((dataUri) => Ajax.call([{
-            methodname: 'quizaccess_triview_upload_capture',
-            args: {
-                cmid,
-                sessionid,
-                sourcetype: sourceType,
-                imagedata: dataUri,
-                attemptid,
-                incidentflag: incidentFlag ? 1 : 0,
-                notes: notes || '',
-            },
-        }])[0]).catch((err) => {
+        return captureFrameAsWebP(videoEl, sourceType).then((dataUri) => Ajax.call(
+            [{
+                methodname: 'quizaccess_triview_upload_capture',
+                args: {
+                    cmid,
+                    sessionid,
+                    sourcetype: sourceType,
+                    imagedata: dataUri,
+                    attemptid,
+                    incidentflag: incidentFlag ? 1 : 0,
+                    notes: notes || '',
+                },
+            }],
+            true,
+            true,
+            true,
+            UPLOAD_TIMEOUT_MS
+        )[0]).catch((err) => {
             window.console.error(`[quizaccess_triview] upload_capture (${sourceType}) failed:`, err);
             if (incidentFlag) {
                 throw err;
@@ -4222,11 +4263,24 @@ export const init = (config) => {
         let attrObserver = null;
         let refreshTimer = null;
 
+        const observeWatermarkEl = (el) => {
+            if (!attrObserver || !el || state.destroyed) {
+                return;
+            }
+            attrObserver.observe(el, {
+                attributes: true,
+                attributeFilter: ['style', 'class', 'hidden'],
+            });
+        };
+
         const applyWatermarkStyles = (el) => {
             if (!el || state.destroyed || restoring) {
                 return;
             }
             restoring = true;
+            if (attrObserver) {
+                attrObserver.disconnect();
+            }
             try {
                 if (el.id !== 'quizaccess-triview-watermark') {
                     el.id = 'quizaccess-triview-watermark';
@@ -4252,6 +4306,10 @@ export const init = (config) => {
                     el.style.backgroundImage = `url("${currentDataUrl}")`;
                 }
             } finally {
+                if (attrObserver) {
+                    attrObserver.takeRecords();
+                    observeWatermarkEl(el);
+                }
                 restoring = false;
             }
         };
@@ -4268,10 +4326,7 @@ export const init = (config) => {
                     applyWatermarkStyles(el);
                 }
             });
-            attrObserver.observe(el, {
-                attributes: true,
-                attributeFilter: ['style', 'class', 'hidden'],
-            });
+            observeWatermarkEl(el);
         };
 
         const ensureWatermarkEl = () => {
@@ -4315,7 +4370,6 @@ export const init = (config) => {
                 currentDataUrl = nextDataUrl;
             }
             ensureWatermarkEl();
-            applyWatermarkStyles(watermarkEl);
         }, WATERMARK_REFRESH_MS);
 
         state.teardownWatermarkGuard = () => {
@@ -4547,6 +4601,9 @@ export const init = (config) => {
                     }
                 });
             } finally {
+                if (rootAttrObserver) {
+                    rootAttrObserver.takeRecords();
+                }
                 applyingNoTranslate = false;
             }
         };
@@ -4674,8 +4731,11 @@ export const init = (config) => {
         applyNoTranslateLayer1(document);
 
         if (typeof window.MutationObserver === 'function') {
-            rootAttrObserver = new window.MutationObserver(() => {
+            rootAttrObserver = new window.MutationObserver((mutations) => {
                 if (applyingNoTranslate || state.destroyed || state.spaNavigating) {
+                    return;
+                }
+                if (Array.isArray(mutations) && mutations.length && mutations.every(isTriviewOnlyBodyClassMutation)) {
                     return;
                 }
                 applyNoTranslateLayer1(document);
@@ -4683,6 +4743,7 @@ export const init = (config) => {
             });
             const rootAttrOptions = {
                 attributes: true,
+                attributeOldValue: true,
                 attributeFilter: ['class', 'translate', '_msttexthash', '_mstmutation', 'data-immersive-translate-walked'],
             };
             if (document.documentElement) {
@@ -5532,23 +5593,35 @@ export const init = (config) => {
             if (body.length <= AUDIO_KEEPALIVE_MAX_BYTES) {
                 const url = `${window.M.cfg.wwwroot}/lib/ajax/service.php` +
                     `?sesskey=${encodeURIComponent(window.M.cfg.sesskey)}` +
-                    `&info=quizaccess_triview_upload_capture`;
+                    `&info=quizaccess_triview_upload_capture&nosessionupdate=true`;
                 return window.fetch(url, {
                     method: 'POST',
                     credentials: 'same-origin',
                     keepalive: true,
                     headers: {'Content-Type': 'application/json'},
                     body,
-                }).catch(() => Ajax.call([{
-                    methodname: 'quizaccess_triview_upload_capture',
-                    args: payload,
-                }])[0]);
+                }).catch(() => Ajax.call(
+                    [{
+                        methodname: 'quizaccess_triview_upload_capture',
+                        args: payload,
+                    }],
+                    true,
+                    true,
+                    true,
+                    UPLOAD_TIMEOUT_MS
+                )[0]);
             }
         }
-        return Promise.resolve(Ajax.call([{
-            methodname: 'quizaccess_triview_upload_capture',
-            args: payload,
-        }])[0]);
+        return Promise.resolve(Ajax.call(
+            [{
+                methodname: 'quizaccess_triview_upload_capture',
+                args: payload,
+            }],
+            true,
+            true,
+            true,
+            UPLOAD_TIMEOUT_MS
+        )[0]);
     };
 
     const trackedExamMedia = new Set();
@@ -6551,7 +6624,7 @@ export const init = (config) => {
         state.leaveSignalSent = true;
         const url = `${M.cfg.wwwroot}/lib/ajax/service.php` +
             `?sesskey=${encodeURIComponent(M.cfg.sesskey)}` +
-            `&info=quizaccess_triview_leave_attempt`;
+            `&info=quizaccess_triview_leave_attempt&nosessionupdate=true`;
         const body = JSON.stringify([{
             index: 0,
             methodname: 'quizaccess_triview_leave_attempt',

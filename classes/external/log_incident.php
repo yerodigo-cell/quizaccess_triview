@@ -95,6 +95,9 @@ class log_incident extends external_api {
             throw new \required_capability_exception($context, 'mod/quiz:attempt', 'nopermissions', '');
         }
 
+        // Release PHP session lock early so incident logging does not block exam polling.
+        \core\session\manager::write_close();
+
         if (!in_array($params['sourcetype'], ['webcam', 'sidecam', 'screen', 'audio', 'focus', 'clipboard', 'translate'], true)) {
             throw new \invalid_parameter_exception(
                 'Invalid sourcetype; expected webcam, sidecam, screen, audio, focus, clipboard, or translate.'

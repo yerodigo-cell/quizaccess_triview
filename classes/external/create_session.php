@@ -109,6 +109,12 @@ class create_session extends external_api {
             throw new \required_capability_exception($context, 'mod/quiz:attempt', 'nopermissions', '');
         }
 
+        // Snapshot any cached tokens before closing the PHP session lock for concurrent requests.
+        $savedtokens = (!empty($SESSION->quizaccess_triview_tokens) && is_array($SESSION->quizaccess_triview_tokens))
+            ? $SESSION->quizaccess_triview_tokens
+            : [];
+        \core\session\manager::write_close();
+
         $cfg = session_manager::get_quiz_config((int) $cm->instance);
         if (empty($cfg->enabled)) {
             throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
@@ -174,8 +180,8 @@ class create_session extends external_api {
         $session = $result['session'];
         $rawtoken = $result['rawtoken'];
 
-        if ($rawtoken === null && !empty($SESSION->quizaccess_triview_tokens[$session->id])) {
-            $candidate = (string) $SESSION->quizaccess_triview_tokens[$session->id];
+        if ($rawtoken === null && !empty($savedtokens[$session->id])) {
+            $candidate = (string) $savedtokens[$session->id];
             if (session_manager::hash_token($candidate) === $session->tokenhash) {
                 $rawtoken = $candidate;
             }

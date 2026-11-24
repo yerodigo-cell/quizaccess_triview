@@ -365,6 +365,7 @@ class quizaccess_triview extends access_rule_base {
         } else {
             $DB->insert_record('quizaccess_triview_cfg', $record);
         }
+        session_manager::clear_quiz_config_cache((int) $quiz->id);
     }
 
     /**
@@ -410,6 +411,7 @@ class quizaccess_triview extends access_rule_base {
         }
         $DB->delete_records('quizaccess_triview_ses', ['quizid' => $quizid]);
         $DB->delete_records('quizaccess_triview_cfg', ['quizid' => $quizid]);
+        session_manager::clear_quiz_config_cache($quizid);
     }
 
     /**
@@ -1047,6 +1049,10 @@ class quizaccess_triview extends access_rule_base {
                 'lockMessageScreen' => get_string('lock_message_screen', 'quizaccess_triview'),
                 'lockMessageHeartbeat' => get_string('lock_message_heartbeat', 'quizaccess_triview'),
                 'lockMessageAudio' => get_string('lock_message_audio', 'quizaccess_triview'),
+                'screenDenied' => get_string('error_screen_denied', 'quizaccess_triview'),
+                'screenIpadSafari' => get_string('error_screen_ipad_safari', 'quizaccess_triview'),
+                'audioIpadDenied' => get_string('error_audio_ipad_denied', 'quizaccess_triview'),
+                'audioIpadSafari' => get_string('error_audio_ipad_safari', 'quizaccess_triview'),
                 'noFullMonitor' => get_string('error_nofullmonitor', 'quizaccess_triview'),
                 'actionScreen' => get_string('lock_action_screen', 'quizaccess_triview'),
                 'actionWebcam' => get_string('lock_action_webcam', 'quizaccess_triview'),

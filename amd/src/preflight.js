@@ -23,9 +23,44 @@
 
 import Ajax from 'core/ajax';
 
-const POLL_INTERVAL_MS = 2000;
-const PREFLIGHT_CREATE_TIMEOUT_MS = 12000;
-const PREFLIGHT_POLL_TIMEOUT_MS = 10000;
+const POLL_INTERVAL_MS = 3500;
+const PAIRED_POLL_INTERVAL_MS = 8000;
+const PREFLIGHT_CREATE_TIMEOUT_MS = 20000;
+const PREFLIGHT_POLL_TIMEOUT_MS = 15000;
+const PREFLIGHT_QR_CACHE_PREFIX = 'quizaccess_triview_pf_qr_';
+
+/**
+ * Detects whether the current browser is running on iPadOS (including desktop-mode Safari with keyboard/trackpad).
+ *
+ * @return {boolean}
+ */
+const isIPadOSDevice = () => {
+    if (typeof navigator === 'undefined') {
+        return false;
+    }
+    const ua = String(navigator.userAgent || '');
+    return /\biPad\b/i.test(ua) || (/Macintosh/i.test(ua) && Number(navigator.maxTouchPoints) > 1);
+};
+
+/**
+ * Detects third-party browsers (Chrome, Edge, Firefox) or embedded WebViews on iPadOS/iOS where WebRTC is restricted.
+ *
+ * @return {boolean}
+ */
+const isNonSafariOnAppleTouch = () => {
+    if (typeof navigator === 'undefined') {
+        return false;
+    }
+    const ua = String(navigator.userAgent || '');
+    const isAppleTouch = /iPhone|iPod/i.test(ua) || isIPadOSDevice();
+    if (!isAppleTouch) {
+        return false;
+    }
+    if (/CriOS|EdgiOS|FxiOS|OPiOS|GSA\/|DuckDuckGo/i.test(ua)) {
+        return true;
+    }
+    return /AppleWebKit/i.test(ua) && !/Safari\//i.test(ua);
+};
 
 /**
  * Detects whether the current browser is running on a mobile phone or tablet device.
@@ -35,6 +70,9 @@ const PREFLIGHT_POLL_TIMEOUT_MS = 10000;
 const isMobileOrTabletDevice = () => {
     if (typeof navigator === 'undefined') {
         return false;
+    }
+    if (isIPadOSDevice()) {
+        return true;
     }
     if (navigator.userAgentData && navigator.userAgentData.mobile) {
         return true;
@@ -120,6 +158,14 @@ const PREFLIGHT_STRING_DEFAULTS = {
     webcamDenied: ['strWebcamDenied', 'Front webcam access denied'],
     audioOk: ['strAudioOk', 'Microphone active and ready'],
     audioDenied: ['strAudioDenied', 'Microphone access was denied or no microphone was found.'],
+    audioIpadDenied: [
+        'strAudioIpadDenied',
+        'Microphone access was blocked on your iPad. Open this quiz directly in Safari and allow Microphone in Settings.',
+    ],
+    audioIpadSafari: [
+        'strAudioIpadSafari',
+        'Microphone verification is restricted in this iPad/iPhone app or browser. Open this quiz directly in Safari.',
+    ],
     audioMuted: ['strAudioMuted', 'Your microphone appears to be muted. Unmute it and test again.'],
     audioUnsupported: ['strAudioUnsupported', 'Your browser does not support microphone monitoring.'],
     screenDeferred: [
@@ -129,6 +175,10 @@ const PREFLIGHT_STRING_DEFAULTS = {
     screenMobileFallback: [
         'strScreenMobileFallback',
         'Authorized mobile contingency — screen capture exempted; webcam, audio, and side camera remain required.',
+    ],
+    screenIpadSafari: [
+        'strScreenIpadSafari',
+        'Screen sharing could not be started on this iPad. Open this quiz in Safari (iPadOS 17+) and check Screen Time settings.',
     ],
     screenUnsupported: ['strScreenUnsupported', 'Your browser does not support screen sharing (getDisplayMedia).'],
     mobileWaiting: ['strMobileWaiting', 'Waiting for mobile side camera...'],
@@ -157,6 +207,38 @@ const buildPreflightStrings = (root) => {
 };
 
 /**
+ * Resolves the most helpful microphone error message for the current browser/device.
+ *
+ * @param {Object} strings Localized preflight string map.
+ * @param {boolean} isUnsupported Whether getUserMedia itself is missing.
+ * @return {string}
+ */
+const resolvePreflightAudioError = (strings, isUnsupported) => {
+    if (isNonSafariOnAppleTouch()) {
+        return strings.audioIpadSafari || strings.audioDenied;
+    }
+    if (isIPadOSDevice()) {
+        return isUnsupported
+            ? (strings.audioIpadSafari || strings.audioUnsupported)
+            : (strings.audioIpadDenied || strings.audioDenied);
+    }
+    return isUnsupported ? strings.audioUnsupported : strings.audioDenied;
+};
+
+/**
+ * Resolves the most helpful screen-sharing error message for the current browser/device.
+ *
+ * @param {Object} strings Localized preflight string map.
+ * @return {string}
+ */
+const resolvePreflightScreenError = (strings) => {
+    if (isIPadOSDevice() || isNonSafariOnAppleTouch()) {
+        return strings.screenIpadSafari || strings.screenUnsupported;
+    }
+    return strings.screenUnsupported;
+};
+
+/**
  * Resolves the preflight container root element from config or DOM fallbacks.
  *
  * @param {Object} config Server-provided configuration object.
@@ -167,6 +249,56 @@ const resolvePreflightRoot = (config) => (
     document.getElementById('quizaccess-triview-preflight') ||
     document.querySelector('.quizaccess-triview-preflight')
 );
+
+/**
+ * Reads a cached preflight QR SVG markup from sessionStorage for non-destructive restoration.
+ *
+ * @param {number} sid TriView session ID.
+ * @return {string} Cached SVG markup or empty string.
+ */
+const getCachedPreflightQr = (sid) => {
+    if (!sid || sid <= 0) {
+        return '';
+    }
+    try {
+        return String(window.sessionStorage.getItem(`${PREFLIGHT_QR_CACHE_PREFIX}${sid}`) || '');
+    } catch (err) {
+        return '';
+    }
+};
+
+/**
+ * Stores generated preflight QR SVG markup in sessionStorage for reuse without token rotation.
+ *
+ * @param {number} sid TriView session ID.
+ * @param {string} svg Inline SVG markup.
+ */
+const setCachedPreflightQr = (sid, svg) => {
+    if (!sid || sid <= 0 || !svg) {
+        return;
+    }
+    try {
+        window.sessionStorage.setItem(`${PREFLIGHT_QR_CACHE_PREFIX}${sid}`, String(svg));
+    } catch (err) {
+        // Ignore storage quota or private mode errors.
+    }
+};
+
+/**
+ * Removes any cached preflight QR SVG markup for the given session ID.
+ *
+ * @param {number} sid TriView session ID.
+ */
+const clearCachedPreflightQr = (sid) => {
+    if (!sid || sid <= 0) {
+        return;
+    }
+    try {
+        window.sessionStorage.removeItem(`${PREFLIGHT_QR_CACHE_PREFIX}${sid}`);
+    } catch (err) {
+        // Ignore storage quota or private mode errors.
+    }
+};
 
 /**
  * Parses numeric and boolean preflight configuration flags with dataset fallbacks.
@@ -245,6 +377,7 @@ export const init = (config) => {
     let audioAnalyser = null;
     let audioGain = null;
     let audioMeterTimer = null;
+    let audioMuteTimer = null;
     let pollTimer = null;
     let pollInFlight = false;
     let formSubmitted = false;
@@ -419,7 +552,7 @@ export const init = (config) => {
             setStepState('screen', 'ok', strings.ok, strings.screenMobileFallback);
         } else {
             screenOk = false;
-            setStepState('screen', 'error', strings.pending, strings.screenUnsupported);
+            setStepState('screen', 'error', strings.pending, resolvePreflightScreenError(strings));
         }
     };
 
@@ -446,7 +579,15 @@ export const init = (config) => {
         return true;
     };
 
+    const clearAudioMuteTimer = () => {
+        if (audioMuteTimer !== null) {
+            window.clearTimeout(audioMuteTimer);
+            audioMuteTimer = null;
+        }
+    };
+
     const stopAudioMeter = () => {
+        clearAudioMuteTimer();
         if (audioMeterTimer !== null) {
             window.clearInterval(audioMeterTimer);
             audioMeterTimer = null;
@@ -638,7 +779,7 @@ export const init = (config) => {
         }
     };
 
-    const createOrSyncSession = (consentValue, forceRefresh) => {
+    const createOrSyncSession = (consentValue, forceRefresh, revokeExisting = false) => {
         leaveSignalSent = false;
         syncCount++;
         updateReadiness();
@@ -649,9 +790,12 @@ export const init = (config) => {
                 attemptid: Number(attemptid),
                 consentaccepted: Boolean(consentValue),
                 forcerefresh: Boolean(forceRefresh),
-                sessionid: forceRefresh ? 0 : Number(sessionId),
+                sessionid: Number(sessionId),
                 isfallbackmobile: Boolean(isFallbackMobile),
             };
+            if (revokeExisting) {
+                args.revokeexisting = true;
+            }
 
             // Wrap jQuery.Deferred returned by core/ajax into a native ES6 Promise before chaining .finally().
             return Promise.resolve(Ajax.call(
@@ -681,8 +825,11 @@ export const init = (config) => {
                     }
                 }
                 if (reqSidecam) {
-                    if (res.qrsvg && qrContainer && (forceRefresh || !qrContainer.querySelector('svg'))) {
-                        qrContainer.innerHTML = res.qrsvg;
+                    if (res.qrsvg) {
+                        setCachedPreflightQr(sessionId, res.qrsvg);
+                        if (qrContainer && (forceRefresh || !qrContainer.querySelector('svg'))) {
+                            qrContainer.innerHTML = res.qrsvg;
+                        }
                     }
                     mobileOk = Boolean(res.mobilepaired) && Boolean(res.heartbeatfresh);
                     if (mobileOk) {
@@ -709,12 +856,29 @@ export const init = (config) => {
 
     const stopPolling = () => {
         if (pollTimer !== null) {
-            window.clearInterval(pollTimer);
+            window.clearTimeout(pollTimer);
             pollTimer = null;
         }
     };
 
-    const pollMobileStatus = () => {
+    let pollMobileStatus = null;
+
+    const scheduleNextPoll = () => {
+        stopPolling();
+        if (!reqSidecam || !isPreflightOpen()) {
+            return;
+        }
+        const baseMs = mobileOk ? PAIRED_POLL_INTERVAL_MS : POLL_INTERVAL_MS;
+        const jitterMs = Math.round((Math.random() - 0.5) * 800);
+        pollTimer = window.setTimeout(() => {
+            pollTimer = null;
+            if (typeof pollMobileStatus === 'function') {
+                pollMobileStatus();
+            }
+        }, Math.max(1500, baseMs + jitterMs));
+    };
+
+    pollMobileStatus = () => {
         if (!isPreflightOpen()) {
             stopPolling();
             return;
@@ -762,14 +926,17 @@ export const init = (config) => {
             window.console.error('[quizaccess_triview] quizaccess_triview_get_session_status failed:', err);
         }).finally(() => {
             pollInFlight = false;
+            if (isPreflightOpen()) {
+                scheduleNextPoll();
+            }
         });
     };
 
     const startPolling = () => {
-        if (!reqSidecam || !isPreflightOpen() || pollTimer !== null) {
+        if (!reqSidecam || !isPreflightOpen() || pollTimer !== null || pollInFlight) {
             return;
         }
-        pollTimer = window.setInterval(pollMobileStatus, POLL_INTERVAL_MS);
+        scheduleNextPoll();
     };
 
     if (consentCheckbox) {
@@ -807,26 +974,44 @@ export const init = (config) => {
         setStepState('webcam', 'ok', strings.ok, strings.webcamOk);
     };
 
+    const scheduleAudioMuteCheck = (stream, track) => {
+        clearAudioMuteTimer();
+        audioMuteTimer = window.setTimeout(() => {
+            audioMuteTimer = null;
+            if (!audioStream || audioStream !== stream) {
+                return;
+            }
+            if (track.muted || track.readyState !== 'live') {
+                audioOk = false;
+                setStepState('audio', 'error', strings.pending, strings.audioMuted);
+            } else {
+                audioOk = true;
+                setStepState('audio', 'ok', strings.ok, strings.audioOk);
+            }
+            updateReadiness();
+        }, 500);
+    };
+
     const bindAudioStream = (stream, track) => {
         track.addEventListener('ended', () => {
             if (audioStream !== stream) {
                 return;
             }
+            clearAudioMuteTimer();
             audioStream = null;
             audioOk = false;
             stopAudioMeter();
-            setStepState('audio', 'error', strings.pending, strings.audioDenied);
+            setStepState('audio', 'error', strings.pending, resolvePreflightAudioError(strings, false));
             updateReadiness();
         });
         track.addEventListener('mute', () => {
             if (!audioStream || audioStream !== stream) {
                 return;
             }
-            audioOk = false;
-            setStepState('audio', 'error', strings.pending, strings.audioMuted);
-            updateReadiness();
+            scheduleAudioMuteCheck(stream, track);
         });
         track.addEventListener('unmute', () => {
+            clearAudioMuteTimer();
             if (!audioStream || audioStream !== stream || track.readyState !== 'live') {
                 return;
             }
@@ -837,7 +1022,8 @@ export const init = (config) => {
         audioStream = stream;
         if (track.muted) {
             audioOk = false;
-            setStepState('audio', 'error', strings.pending, strings.audioMuted);
+            setStepState('audio', 'pending', strings.pending, '');
+            scheduleAudioMuteCheck(stream, track);
         } else {
             audioOk = true;
             setStepState('audio', 'ok', strings.ok, strings.audioOk);
@@ -853,6 +1039,35 @@ export const init = (config) => {
         return tracks.length > 0 && tracks[0].readyState === 'live';
     };
 
+    const tryVideoOnlyFallback = async() => {
+        let fallbackStream = null;
+        try {
+            fallbackStream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    facingMode: 'user',
+                    width: {ideal: 640},
+                    height: {ideal: 480},
+                },
+                audio: false,
+            });
+            const videoTrack = fallbackStream.getVideoTracks()[0];
+            if (!videoTrack) {
+                stopStream(fallbackStream);
+                throw new Error('No fallback video track');
+            }
+            bindWebcamStream(fallbackStream, videoTrack);
+        } catch (videoErr) {
+            stopStream(fallbackStream);
+            webcamStream = null;
+            webcamOk = false;
+            hideVideo('webcam');
+            setStepState('webcam', 'error', strings.pending, strings.webcamDenied);
+        }
+        audioStream = null;
+        audioOk = false;
+        setStepState('audio', 'error', strings.pending, resolvePreflightAudioError(strings, false));
+    };
+
     const acquireCombinedMobileMedia = async() => {
         if (isTrackLive(webcamStream, 'video') && isTrackLive(audioStream, 'audio') && webcamOk && audioOk) {
             showVideo('webcam', webcamStream);
@@ -865,7 +1080,7 @@ export const init = (config) => {
             audioOk = false;
             stopAudioMeter();
             setStepState('webcam', 'error', strings.pending, strings.webcamDenied);
-            setStepState('audio', 'error', strings.pending, strings.audioUnsupported);
+            setStepState('audio', 'error', strings.pending, resolvePreflightAudioError(strings, true));
             updateReadiness();
             return;
         }
@@ -903,11 +1118,7 @@ export const init = (config) => {
             stopStream(webcamStream);
             audioStream = null;
             webcamStream = null;
-            webcamOk = false;
-            audioOk = false;
-            hideVideo('webcam');
-            setStepState('webcam', 'error', strings.pending, strings.webcamDenied);
-            setStepState('audio', 'error', strings.pending, strings.audioDenied);
+            await tryVideoOnlyFallback();
         }
         updateReadiness();
         if (reqSidecam && !mobileOk && isPreflightOpen()) {
@@ -969,7 +1180,7 @@ export const init = (config) => {
             if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
                 audioOk = false;
                 stopAudioMeter();
-                setStepState('audio', 'error', strings.pending, strings.audioUnsupported);
+                setStepState('audio', 'error', strings.pending, resolvePreflightAudioError(strings, true));
                 updateReadiness();
                 return;
             }
@@ -995,7 +1206,7 @@ export const init = (config) => {
                 stopStream(audioStream);
                 audioStream = null;
                 audioOk = false;
-                setStepState('audio', 'error', strings.pending, strings.audioDenied);
+                setStepState('audio', 'error', strings.pending, resolvePreflightAudioError(strings, false));
             }
             updateReadiness();
             if (reqSidecam && !mobileOk && isPreflightOpen()) {
@@ -1009,8 +1220,9 @@ export const init = (config) => {
         refreshQrBtn.addEventListener('click', () => {
             refreshQrBtn.disabled = true;
             mobileOk = false;
+            clearCachedPreflightQr(sessionId);
             setStepState('mobile', 'pending', strings.pending, strings.mobileWaiting);
-            createOrSyncSession(consentOk, true).catch(() => null).finally(() => {
+            createOrSyncSession(consentOk, true, true).catch(() => null).finally(() => {
                 refreshQrBtn.disabled = false;
             });
         });
@@ -1030,6 +1242,7 @@ export const init = (config) => {
                 e.stopPropagation();
             } else {
                 formSubmitted = true;
+                clearCachedPreflightQr(sessionId);
             }
         });
     }
@@ -1042,19 +1255,38 @@ export const init = (config) => {
         }
         updateReadiness();
         if (reqSidecam) {
-            startPolling();
+            if (sessionId > 0 && qrContainer && qrContainer.querySelector('svg')) {
+                setCachedPreflightQr(sessionId, qrContainer.innerHTML);
+            }
             if (syncCount > 0) {
+                startPolling();
                 return;
             }
             if (sessionId <= 0) {
-                createOrSyncSession(consentOk, false);
+                createOrSyncSession(consentOk, false, false).then((res) => {
+                    if (reqSidecam && isPreflightOpen()) {
+                        startPolling();
+                    }
+                    return res;
+                }).catch(() => null);
             } else if (!mobileOk && qrContainer && !qrContainer.querySelector('svg')) {
-                createOrSyncSession(consentOk, true);
+                const cachedSvg = getCachedPreflightQr(sessionId);
+                if (cachedSvg) {
+                    qrContainer.innerHTML = cachedSvg;
+                    pollMobileStatus();
+                } else {
+                    createOrSyncSession(consentOk, true, false).then((res) => {
+                        if (reqSidecam && isPreflightOpen()) {
+                            startPolling();
+                        }
+                        return res;
+                    }).catch(() => null);
+                }
             } else {
                 pollMobileStatus();
             }
         } else if (isFallbackMobile && sessionId <= 0 && syncCount === 0) {
-            createOrSyncSession(consentOk, false);
+            createOrSyncSession(consentOk, false, false);
         }
     };
 

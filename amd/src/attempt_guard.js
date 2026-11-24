@@ -29,14 +29,14 @@ const Templates = (typeof TemplatesNs.render === 'function') ? TemplatesNs : (Te
 
 let guardInitialized = false;
 
-const SIDECAM_POLL_MS = 2000;
-const PC_PRESENCE_POLL_MS = 10000;
-const SIDECAM_TOLERANCE_SEC = 12;
-const SIDECAM_QR_TIMEOUT_MS = 12000;
-const SIDECAM_POLL_TIMEOUT_MS = 10000;
-const UPLOAD_TIMEOUT_MS = 15000;
+const SIDECAM_POLL_ACTIVE_MS = 6000;
+const SIDECAM_POLL_RECOVERY_MS = 3500;
+const PC_PRESENCE_POLL_MS = 30000;
+const SIDECAM_TOLERANCE_SEC = 28;
+const SIDECAM_QR_TIMEOUT_MS = 20000;
+const SIDECAM_POLL_TIMEOUT_MS = 15000;
+const UPLOAD_TIMEOUT_MS = 25000;
 const SIDECAM_QR_RETRY_COOLDOWN_MS = 15000;
-const FIRST_CAPTURE_DELAY_MS = 1500;
 const WEBP_QUALITY = 0.6;
 const JPEG_FALLBACK_QUALITY = 0.65;
 const MAX_UPLOAD_BYTES = 490 * 1024;
@@ -139,6 +139,39 @@ const AUDIO_THRESHOLDS = {
 };
 
 /**
+ * Detects whether the current browser is running on iPadOS (including desktop-mode Safari with keyboard/trackpad).
+ *
+ * @return {boolean}
+ */
+const isIPadOSDevice = () => {
+    if (typeof navigator === 'undefined') {
+        return false;
+    }
+    const ua = String(navigator.userAgent || '');
+    return /\biPad\b/i.test(ua) || (/Macintosh/i.test(ua) && Number(navigator.maxTouchPoints) > 1);
+};
+
+/**
+ * Detects third-party browsers (Chrome, Edge, Firefox) or embedded WebViews on iPadOS/iOS where WebRTC is restricted.
+ *
+ * @return {boolean}
+ */
+const isNonSafariOnAppleTouch = () => {
+    if (typeof navigator === 'undefined') {
+        return false;
+    }
+    const ua = String(navigator.userAgent || '');
+    const isAppleTouch = /iPhone|iPod/i.test(ua) || isIPadOSDevice();
+    if (!isAppleTouch) {
+        return false;
+    }
+    if (/CriOS|EdgiOS|FxiOS|OPiOS|GSA\/|DuckDuckGo/i.test(ua)) {
+        return true;
+    }
+    return /AppleWebKit/i.test(ua) && !/Safari\//i.test(ua);
+};
+
+/**
  * Detects whether the current browser is running on a mobile phone or tablet device.
  *
  * @return {boolean}
@@ -146,6 +179,9 @@ const AUDIO_THRESHOLDS = {
 const isMobileOrTabletDevice = () => {
     if (typeof navigator === 'undefined') {
         return false;
+    }
+    if (isIPadOSDevice()) {
+        return true;
     }
     if (navigator.userAgentData && navigator.userAgentData.mobile) {
         return true;
@@ -160,6 +196,36 @@ const isMobileOrTabletDevice = () => {
         window.matchMedia('(pointer: coarse)').matches &&
         !window.matchMedia('(any-pointer: fine)').matches
     );
+};
+
+/**
+ * Resolves the most helpful microphone error message for the current browser/device during an attempt.
+ *
+ * @param {Object} strings Localized guard string map.
+ * @return {string}
+ */
+const resolveGuardAudioError = (strings) => {
+    if (isNonSafariOnAppleTouch()) {
+        return strings.audioIpadSafari || strings.lockMessageAudio || 'Microphone access denied.';
+    }
+    if (isIPadOSDevice()) {
+        return strings.audioIpadDenied || strings.lockMessageAudio || 'Microphone access denied.';
+    }
+    return strings.lockMessageAudio || 'Microphone access denied.';
+};
+
+/**
+ * Resolves the most helpful screen-share failure message for the current browser/device during an attempt.
+ *
+ * @param {Object} strings Localized guard string map.
+ * @param {string} fallbackMsg Default message for standard browsers.
+ * @return {string}
+ */
+const resolveGuardScreenError = (strings, fallbackMsg) => {
+    if (isIPadOSDevice() || isNonSafariOnAppleTouch()) {
+        return strings.screenIpadSafari || fallbackMsg;
+    }
+    return fallbackMsg;
 };
 
 /**
@@ -232,6 +298,29 @@ const jitterDelayMs = (intervalSec) => {
     const baseMs = Math.max(10, Number(intervalSec) || 30) * 1000;
     const factor = 0.7 + (Math.random() * 0.6);
     return Math.round(baseMs * factor);
+};
+
+/**
+ * Computes randomized initial capture delay to stagger concurrent uploads at attempt start.
+ *
+ * @param {string} sourceType Capture source ('screen' or 'webcam').
+ * @return {number} Milliseconds until initial capture.
+ */
+const computeInitialCaptureDelayMs = (sourceType) => (
+    sourceType === 'screen'
+        ? 4500 + Math.round(Math.random() * 5500)
+        : 2000 + Math.round(Math.random() * 4000)
+);
+
+/**
+ * Computes jittered delay until the next side-camera status poll.
+ *
+ * @param {boolean} isHealthy Whether the side camera is currently paired and healthy.
+ * @return {number} Delay in milliseconds.
+ */
+const computeSidecamPollDelayMs = (isHealthy) => {
+    const baseMs = isHealthy ? SIDECAM_POLL_ACTIVE_MS : SIDECAM_POLL_RECOVERY_MS;
+    return Math.round(baseMs * (0.85 + (Math.random() * 0.3)));
 };
 
 /**
@@ -2403,6 +2492,8 @@ export const init = (config) => {
         audioRecorder: null,
         audioRecordTimer: null,
         audioMuteCheckTimer: null,
+        webcamMuteCheckTimer: null,
+        screenMuteCheckTimer: null,
         audioGestureHandler: null,
         audioRecording: false,
         audioRecordingStartedAt: 0,
@@ -2557,6 +2648,7 @@ export const init = (config) => {
         }
         const initKey = sourceType === 'screen' ? 'screenInitTimer' : 'webcamInitTimer';
         const loopKey = sourceType === 'screen' ? 'screenTimer' : 'webcamTimer';
+        const muteKey = sourceType === 'screen' ? 'screenMuteCheckTimer' : 'webcamMuteCheckTimer';
         if (state[initKey] !== null) {
             window.clearTimeout(state[initKey]);
             state[initKey] = null;
@@ -2564,6 +2656,10 @@ export const init = (config) => {
         if (state[loopKey] !== null) {
             window.clearTimeout(state[loopKey]);
             state[loopKey] = null;
+        }
+        if (state[muteKey] !== null) {
+            window.clearTimeout(state[muteKey]);
+            state[muteKey] = null;
         }
     };
 
@@ -5177,7 +5273,7 @@ export const init = (config) => {
                     scheduleCaptureLoop(sourceType);
                 }
             });
-        }, FIRST_CAPTURE_DELAY_MS);
+        }, computeInitialCaptureDelayMs(sourceType));
     };
 
     const triggerInterruption = (sourceType, eventType, reasonMsg) => {
@@ -5217,7 +5313,7 @@ export const init = (config) => {
             return strings.lockMessageWebcam || '';
         }
         if (!state.audioOk) {
-            return strings.lockMessageAudio || '';
+            return resolveGuardAudioError(strings);
         }
         if (!state.sidecamOk) {
             return strings.lockMessageHeartbeat || '';
@@ -5256,6 +5352,30 @@ export const init = (config) => {
         syncOverlayUI();
     };
 
+    const clearSourceMuteTimer = (timerKey) => {
+        if (state[timerKey] !== null) {
+            window.clearTimeout(state[timerKey]);
+            state[timerKey] = null;
+        }
+    };
+
+    const scheduleTrackMuteInterruption = (opts) => {
+        const {sourceType, timerKey, streamKey, stream, track, isReadyFn, eventType, message} = opts;
+        clearSourceMuteTimer(timerKey);
+        const delayMs = (state.mediaPickerCount > 0 || Date.now() < state.mediaPickerGraceUntil) ? 1500 : 600;
+        state[timerKey] = window.setTimeout(() => {
+            state[timerKey] = null;
+            if (state.destroyed || state[streamKey] !== stream || !isReadyFn()) {
+                return;
+            }
+            if (track.muted || track.readyState !== 'live') {
+                triggerInterruption(sourceType, eventType, message);
+            } else if (sourceType === 'audio') {
+                resolveInterruption('audio');
+            }
+        }, delayMs);
+    };
+
     const attachWebcamStream = (stream) => {
         if (state.destroyed) {
             stopStream(stream);
@@ -5275,18 +5395,27 @@ export const init = (config) => {
             if (state.destroyed || state.webcamStream !== stream) {
                 return;
             }
+            clearSourceMuteTimer('webcamMuteCheckTimer');
             cleanupSourceMedia('webcam');
             triggerInterruption('webcam', 'webcam_stopped', strings.lockMessageWebcam || 'Webcam ended.');
         });
         track.addEventListener('mute', () => {
-            if (state.destroyed || state.webcamStream !== stream) {
+            if (state.destroyed || state.webcamStream !== stream || !state.webcamInitialized) {
                 return;
             }
-            if (state.webcamInitialized) {
-                triggerInterruption('webcam', 'webcam_stopped', strings.lockMessageWebcam || 'Webcam muted.');
-            }
+            scheduleTrackMuteInterruption({
+                sourceType: 'webcam',
+                timerKey: 'webcamMuteCheckTimer',
+                streamKey: 'webcamStream',
+                stream,
+                track,
+                isReadyFn: () => state.webcamInitialized,
+                eventType: 'webcam_stopped',
+                message: strings.lockMessageWebcam || 'Webcam muted.',
+            });
         });
         track.addEventListener('unmute', () => {
+            clearSourceMuteTimer('webcamMuteCheckTimer');
             if (state.destroyed || state.webcamStream !== stream) {
                 return;
             }
@@ -5385,7 +5514,11 @@ export const init = (config) => {
                 activateMobileFallback();
                 return Promise.resolve();
             }
-            triggerInterruption('screen', 'screen_stopped', strings.lockMessageScreen || 'Screen share unavailable.');
+            triggerInterruption(
+                'screen',
+                'screen_stopped',
+                resolveGuardScreenError(strings, strings.lockMessageScreen || 'Screen share unavailable.')
+            );
             return Promise.resolve();
         }
         cleanupSourceMedia('screen');
@@ -5410,7 +5543,8 @@ export const init = (config) => {
                 throw new Error('Missing screen video track');
             }
             const settings = typeof track.getSettings === 'function' ? track.getSettings() : {};
-            if (strictMonitor && settings.displaySurface !== 'monitor') {
+            const displaySurface = typeof settings.displaySurface === 'string' ? settings.displaySurface : '';
+            if (strictMonitor && displaySurface !== '' && displaySurface !== 'monitor') {
                 stopStream(stream);
                 triggerInterruption(
                     'screen',
@@ -5427,18 +5561,27 @@ export const init = (config) => {
                 if (state.destroyed || state.screenStream !== stream) {
                     return;
                 }
+                clearSourceMuteTimer('screenMuteCheckTimer');
                 cleanupSourceMedia('screen');
                 triggerInterruption('screen', 'screen_stopped', strings.lockMessageScreen || 'Screen sharing stopped.');
             });
             track.addEventListener('mute', () => {
-                if (state.destroyed || state.screenStream !== stream) {
+                if (state.destroyed || state.screenStream !== stream || !state.screenInitialized) {
                     return;
                 }
-                if (state.screenInitialized) {
-                    triggerInterruption('screen', 'screen_stopped', strings.lockMessageScreen || 'Screen sharing muted.');
-                }
+                scheduleTrackMuteInterruption({
+                    sourceType: 'screen',
+                    timerKey: 'screenMuteCheckTimer',
+                    streamKey: 'screenStream',
+                    stream,
+                    track,
+                    isReadyFn: () => state.screenInitialized,
+                    eventType: 'screen_stopped',
+                    message: strings.lockMessageScreen || 'Screen sharing muted.',
+                });
             });
             track.addEventListener('unmute', () => {
+                clearSourceMuteTimer('screenMuteCheckTimer');
                 if (state.destroyed || state.screenStream !== stream) {
                     return;
                 }
@@ -5475,7 +5618,10 @@ export const init = (config) => {
             } else {
                 state.screenOk = false;
                 if (!state.incidentOpen.screen) {
-                    state.lockReason = strings.screenPrompt || strings.lockMessageScreen || '';
+                    state.lockReason = resolveGuardScreenError(
+                        strings,
+                        strings.screenDenied || strings.lockMessageScreen || strings.screenPrompt || ''
+                    );
                 }
                 syncOverlayUI();
             }
@@ -5487,7 +5633,24 @@ export const init = (config) => {
         });
     };
 
-    const pollSidecam = () => {
+    let pollSidecam = null;
+
+    const scheduleNextSidecamPoll = () => {
+        if (!reqSidecam || state.destroyed) {
+            return;
+        }
+        if (state.sidecamTimer !== null) {
+            window.clearTimeout(state.sidecamTimer);
+        }
+        state.sidecamTimer = window.setTimeout(() => {
+            state.sidecamTimer = null;
+            if (!state.destroyed && typeof pollSidecam === 'function') {
+                pollSidecam();
+            }
+        }, computeSidecamPollDelayMs(state.sidecamOk));
+    };
+
+    pollSidecam = () => {
         if (!reqSidecam || state.destroyed || state.sidecamPollInFlight) {
             return;
         }
@@ -5535,6 +5698,9 @@ export const init = (config) => {
             window.console.error('[quizaccess_triview] guard get_session_status failed:', err);
         }).finally(() => {
             state.sidecamPollInFlight = false;
+            if (!state.destroyed) {
+                scheduleNextSidecamPoll();
+            }
         });
     };
 
@@ -6111,18 +6277,27 @@ export const init = (config) => {
             if (state.destroyed || state.audioStream !== stream) {
                 return;
             }
+            clearSourceMuteTimer('audioMuteCheckTimer');
             cleanupSourceMedia('audio', false);
-            triggerInterruption('audio', 'audio_stopped', strings.lockMessageAudio || 'Microphone ended.');
+            triggerInterruption('audio', 'audio_stopped', resolveGuardAudioError(strings));
         });
         track.addEventListener('mute', () => {
-            if (state.destroyed || state.audioStream !== stream) {
+            if (state.destroyed || state.audioStream !== stream || !state.audioInitialized) {
                 return;
             }
-            if (state.audioInitialized) {
-                triggerInterruption('audio', 'audio_stopped', strings.lockMessageAudio || 'Microphone muted.');
-            }
+            scheduleTrackMuteInterruption({
+                sourceType: 'audio',
+                timerKey: 'audioMuteCheckTimer',
+                streamKey: 'audioStream',
+                stream,
+                track,
+                isReadyFn: () => state.audioInitialized,
+                eventType: 'audio_stopped',
+                message: resolveGuardAudioError(strings),
+            });
         });
         track.addEventListener('unmute', () => {
+            clearSourceMuteTimer('audioMuteCheckTimer');
             if (state.destroyed || state.audioStream !== stream) {
                 return;
             }
@@ -6134,21 +6309,44 @@ export const init = (config) => {
         startAudioMonitor(stream);
         state.audioInitialized = true;
         if (track.muted) {
-            state.audioMuteCheckTimer = window.setTimeout(() => {
-                state.audioMuteCheckTimer = null;
-                if (state.destroyed || state.audioStream !== stream) {
-                    return;
-                }
-                if (track.muted || track.readyState !== 'live') {
-                    triggerInterruption('audio', 'audio_stopped', strings.lockMessageAudio || 'Microphone muted.');
-                } else {
-                    resolveInterruption('audio');
-                }
-            }, 400);
+            scheduleTrackMuteInterruption({
+                sourceType: 'audio',
+                timerKey: 'audioMuteCheckTimer',
+                streamKey: 'audioStream',
+                stream,
+                track,
+                isReadyFn: () => state.audioInitialized,
+                eventType: 'audio_stopped',
+                message: resolveGuardAudioError(strings),
+            });
         } else {
             resolveInterruption('audio');
         }
         return Promise.resolve(stream);
+    };
+
+    const tryCombinedWebcamFallback = () => {
+        return navigator.mediaDevices.getUserMedia({
+            video: {
+                facingMode: 'user',
+                width: {ideal: WEBCAM_MAX_W},
+                height: {ideal: WEBCAM_MAX_H},
+            },
+            audio: false,
+        }).then((webcamStream) => {
+            if (state.destroyed) {
+                stopStream(webcamStream);
+                return null;
+            }
+            return attachWebcamStream(webcamStream);
+        }).catch(() => {
+            cleanupSourceMedia('webcam');
+            triggerInterruption('webcam', 'webcam_stopped', strings.lockMessageWebcam || 'Webcam access denied.');
+            return null;
+        }).finally(() => {
+            cleanupSourceMedia('audio', true);
+            triggerInterruption('audio', 'audio_stopped', resolveGuardAudioError(strings));
+        });
     };
 
     startCombinedMobileMedia = () => {
@@ -6160,7 +6358,7 @@ export const init = (config) => {
         }
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
             triggerInterruption('webcam', 'webcam_stopped', strings.lockMessageWebcam || 'Webcam unavailable.');
-            triggerInterruption('audio', 'audio_stopped', strings.lockMessageAudio || 'Microphone unavailable.');
+            triggerInterruption('audio', 'audio_stopped', resolveGuardAudioError(strings));
             return Promise.resolve();
         }
         cleanupSourceMedia('webcam');
@@ -6203,8 +6401,7 @@ export const init = (config) => {
             window.console.error('[quizaccess_triview] combined mobile media start failed:', err);
             cleanupSourceMedia('webcam');
             cleanupSourceMedia('audio', true);
-            triggerInterruption('webcam', 'webcam_stopped', strings.lockMessageWebcam || 'Webcam access denied.');
-            triggerInterruption('audio', 'audio_stopped', strings.lockMessageAudio || 'Microphone access denied.');
+            return tryCombinedWebcamFallback();
         }).finally(() => {
             state.combinedMediaPromise = null;
             releaseMediaPicker();
@@ -6226,7 +6423,7 @@ export const init = (config) => {
             return startCombinedMobileMedia();
         }
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-            triggerInterruption('audio', 'audio_stopped', strings.lockMessageAudio || 'Microphone unavailable.');
+            triggerInterruption('audio', 'audio_stopped', resolveGuardAudioError(strings));
             return Promise.resolve();
         }
         cleanupSourceMedia('audio', true);
@@ -6243,7 +6440,7 @@ export const init = (config) => {
         }).then((stream) => attachAudioStream(stream)).catch((err) => {
             window.console.error('[quizaccess_triview] attempt audio start failed:', err);
             cleanupSourceMedia('audio', true);
-            triggerInterruption('audio', 'audio_stopped', strings.lockMessageAudio || 'Microphone access denied.');
+            triggerInterruption('audio', 'audio_stopped', resolveGuardAudioError(strings));
         }).finally(() => {
             releaseMediaPicker();
             if (audioBtn) {
@@ -6681,7 +6878,7 @@ export const init = (config) => {
             state.teardownSpa();
         }
         if (state.sidecamTimer !== null) {
-            window.clearInterval(state.sidecamTimer);
+            window.clearTimeout(state.sidecamTimer);
             state.sidecamTimer = null;
         }
         if (state.presenceTimer !== null) {
@@ -7102,7 +7299,6 @@ export const init = (config) => {
         }
         if (reqSidecam) {
             pollSidecam();
-            state.sidecamTimer = window.setInterval(pollSidecam, SIDECAM_POLL_MS);
         } else {
             state.presenceTimer = window.setInterval(pingDesktopPresence, PC_PRESENCE_POLL_MS);
         }
@@ -7210,7 +7406,7 @@ export const init = (config) => {
             state.teardownExamMediaGuard();
         }
         if (state.sidecamTimer !== null) {
-            window.clearInterval(state.sidecamTimer);
+            window.clearTimeout(state.sidecamTimer);
             state.sidecamTimer = null;
         }
         if (state.presenceTimer !== null) {

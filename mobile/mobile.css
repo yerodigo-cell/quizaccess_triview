@@ -851,6 +851,12 @@ body.tv-state-page .tv-app {
     text-wrap: pretty;
     overflow-wrap: break-word;
 }
+.tv-btn--standby-reconnect {
+    width: 100%;
+    max-width: 240px;
+    min-height: 46px;
+    margin-top: 0.25rem;
+}
 .tv-btn--close-tab {
     width: 100%;
     max-width: 240px;

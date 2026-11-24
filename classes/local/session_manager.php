@@ -50,25 +50,31 @@ class session_manager {
     public const ATTEMPT_TOKEN_MIN_TTL_SECONDS = 14400;
 
     /** @var int Maximum tolerated gap in seconds since the last mobile heartbeat. */
-    public const HEARTBEAT_TIMEOUT_SECONDS = 12;
+    public const HEARTBEAT_TIMEOUT_SECONDS = 28;
 
     /** @var int Maximum tolerated gap in seconds since the last desktop presence refresh. */
-    public const PC_HEARTBEAT_TIMEOUT_SECONDS = 20;
+    public const PC_HEARTBEAT_TIMEOUT_SECONDS = 50;
 
     /** @var int Grace window in seconds during preflight-to-attempt handoff and page load. */
-    public const PC_SETUP_GRACE_SECONDS = 30;
+    public const PC_SETUP_GRACE_SECONDS = 60;
 
     /** @var int Short grace window in seconds on pagehide so normal reloads do not trigger standby. */
-    public const PC_LEAVE_GRACE_SECONDS = 8;
+    public const PC_LEAVE_GRACE_SECONDS = 15;
 
     /** @var int Remaining seconds threshold below which active polls refresh pcactiveuntil. */
-    private const PC_REFRESH_THRESHOLD_SECONDS = 12;
+    private const PC_REFRESH_THRESHOLD_SECONDS = 25;
 
     /** @var int Lifetime in seconds for retained grace token hashes after QR rotation (2 minutes). */
     public const GRACE_TOKEN_TTL_SECONDS = 120;
 
+    /** @var int Grace window in seconds for the claimed QR token after pair_test response latency. */
+    public const PAIR_CLAIM_GRACE_SECONDS = 90;
+
     /** @var int Maximum number of prior grace token hashes retained per active session. */
     private const MAX_GRACE_TOKENS = 5;
+
+    /** @var array<int, \stdClass> Per-request cache of quiz TriView configuration records. */
+    private static array $quizconfigcache = [];
 
     /** @var int Maximum allowed size in bytes for a single WebP snapshot (512 KiB). */
     public const MAX_IMAGE_BYTES = 524288;
@@ -219,6 +225,20 @@ class session_manager {
     }
 
     /**
+     * Clears the in-process static quiz configuration cache.
+     *
+     * @param int|null $quizid Specific quiz ID to invalidate, or null to clear all entries.
+     * @return void
+     */
+    public static function clear_quiz_config_cache(?int $quizid = null): void {
+        if ($quizid === null) {
+            self::$quizconfigcache = [];
+            return;
+        }
+        unset(self::$quizconfigcache[$quizid]);
+    }
+
+    /**
      * Returns the TriView configuration for a quiz with safe defaults.
      *
      * @param int $quizid Quiz ID.
@@ -226,6 +246,10 @@ class session_manager {
      */
     public static function get_quiz_config(int $quizid): \stdClass {
         global $DB;
+
+        if ($quizid > 0 && isset(self::$quizconfigcache[$quizid])) {
+            return clone self::$quizconfigcache[$quizid];
+        }
 
         $record = $DB->get_record('quizaccess_triview_cfg', ['quizid' => $quizid]);
         if ($record) {
@@ -236,10 +260,13 @@ class session_manager {
             $record->reqantiscreenshot = isset($record->reqantiscreenshot) ? (int) $record->reqantiscreenshot : 1;
             $record->reqwatermark = isset($record->reqwatermark) ? (int) $record->reqwatermark : 1;
             $record->reqnotranslate = isset($record->reqnotranslate) ? (int) $record->reqnotranslate : 1;
+            if ($quizid > 0) {
+                self::$quizconfigcache[$quizid] = clone $record;
+            }
             return $record;
         }
 
-        return (object) [
+        $fallback = (object) [
             'quizid' => $quizid,
             'enabled' => 0,
             'reqwebcam' => 1,
@@ -259,6 +286,10 @@ class session_manager {
             'retentiondays' => 30,
             'timemodified' => 0,
         ];
+        if ($quizid > 0) {
+            self::$quizconfigcache[$quizid] = clone $fallback;
+        }
+        return $fallback;
     }
 
     /**
@@ -303,9 +334,16 @@ class session_manager {
      * @param int $userid Student user ID.
      * @param string $tokenhash 64-character SHA-256 hex digest to retain.
      * @param int|null $now Optional reference Unix timestamp.
+     * @param int $ttlseconds Grace lifetime in seconds from $now.
      * @return void
      */
-    public static function add_grace_token(int $sessionid, int $userid, string $tokenhash, ?int $now = null): void {
+    public static function add_grace_token(
+        int $sessionid,
+        int $userid,
+        string $tokenhash,
+        ?int $now = null,
+        int $ttlseconds = self::GRACE_TOKEN_TTL_SECONDS
+    ): void {
         global $DB;
 
         if ($sessionid <= 0 || $userid <= 0 || !self::is_valid_token_format($tokenhash)) {
@@ -313,7 +351,7 @@ class session_manager {
         }
 
         $now = $now ?? time();
-        $expires = $now + self::GRACE_TOKEN_TTL_SECONDS;
+        $expires = $now + max(10, $ttlseconds);
 
         $DB->delete_records_select(
             'quizaccess_triview_tok',
@@ -328,7 +366,7 @@ class session_manager {
                 'sessionid' => $sessionid,
                 'userid' => $userid,
                 'timecreated' => $now,
-                'timeexpires' => $expires,
+                'timeexpires' => max((int) $existing->timeexpires, $expires),
             ]);
         } else {
             $DB->insert_record('quizaccess_triview_tok', (object) [
@@ -427,26 +465,30 @@ class session_manager {
     }
 
     /**
-     * Rotates the session to a fresh exclusive mobile token and revokes all prior/grace tokens.
+     * Rotates the session to a fresh exclusive mobile token while keeping a brief claim grace window for the caller token.
      *
-     * Ensures that at most one mobile device/tab can remain connected to a proctoring session at a time.
+     * Retaining the previous/caller hash briefly prevents false 401 errors on slow responses, network retries, or QR-to-browser
+     * handoffs while allowing heartbeat/capture to promote the active client token safely.
      *
      * @param \stdClass $session Session record (updated in-place).
      * @param int $now Reference Unix timestamp.
      * @param string|null $newstatus Optional status value to set alongside rotation.
      * @param bool $markpaired Whether to mark mobilepaired = 1 and refresh lastheartbeat = $now.
+     * @param string|null $usedhash Optional SHA-256 hash presented by the claiming mobile request.
      * @return string Newly generated plaintext 64-character hex token for the winning mobile client.
      */
     public static function rotate_exclusive_mobile_token(
         \stdClass $session,
         int $now,
         ?string $newstatus = null,
-        bool $markpaired = false
+        bool $markpaired = false,
+        ?string $usedhash = null
     ): string {
         global $DB;
 
         $rawtoken = self::generate_raw_token();
         $tokenhash = self::hash_token($rawtoken);
+        $oldhash = (string) ($session->tokenhash ?? '');
 
         $update = (object) [
             'id' => (int) $session->id,
@@ -462,7 +504,24 @@ class session_manager {
         }
 
         $transaction = $DB->start_delegated_transaction();
-        self::clear_grace_tokens((int) $session->id, (int) $session->userid);
+        if (self::is_valid_token_format($oldhash)) {
+            self::add_grace_token(
+                (int) $session->id,
+                (int) $session->userid,
+                $oldhash,
+                $now,
+                self::PAIR_CLAIM_GRACE_SECONDS
+            );
+        }
+        if ($usedhash !== null && $usedhash !== $oldhash && self::is_valid_token_format($usedhash)) {
+            self::add_grace_token(
+                (int) $session->id,
+                (int) $session->userid,
+                $usedhash,
+                $now,
+                self::PAIR_CLAIM_GRACE_SECONDS
+            );
+        }
         $DB->update_record('quizaccess_triview_ses', $update);
         $transaction->allow_commit();
 
@@ -737,6 +796,7 @@ class session_manager {
      * @param bool $forcerefresh Force generating a new pairing token.
      * @param int $preferredsessionid Optional existing session ID to reuse when not refreshing.
      * @param bool $isfallbackmobile Whether the client is using authorized mobile contingency without screen capture.
+     * @param bool $revokeexisting Immediately revoke prior mobile tokens instead of retaining a grace window.
      * @return array{session: \stdClass, rawtoken: ?string} Session record and raw token when newly generated.
      */
     public static function create_or_reuse_session(
@@ -746,7 +806,8 @@ class session_manager {
         ?bool $consentaccepted = null,
         bool $forcerefresh = false,
         int $preferredsessionid = 0,
-        bool $isfallbackmobile = false
+        bool $isfallbackmobile = false,
+        bool $revokeexisting = false
     ): array {
         global $DB;
 
@@ -817,25 +878,31 @@ class session_manager {
             } else if (
                 $attemptid === 0 &&
                 $existing->status === self::STATUS_PREFLIGHT &&
-                empty($existing->attemptid) &&
-                !$DB->record_exists('quizaccess_triview_cap', ['sessionid' => (int) $existing->id])
+                empty($existing->attemptid)
             ) {
                 $canrotateinplace = true;
             }
         }
 
-        // Rotate token in place for bound attempt sessions or unlinked zero-capture preflight sessions.
+        // Rotate token in place for bound attempt sessions or active unlinked preflight sessions.
         if ($canrotateinplace) {
+            $prevhash = (string) ($existing->tokenhash ?? '');
             $existing->tokenhash = $tokenhash;
             $existing->tokenexpires = $tokenexpires;
-            $existing->mobilepaired = 0;
+            if ($revokeexisting) {
+                $existing->mobilepaired = 0;
+                $existing->lastheartbeat = 0;
+            }
             $existing->isfallbackmobile = ($allowfallback || !empty($existing->isfallbackmobile)) ? 1 : 0;
-            $existing->lastheartbeat = 0;
             $existing->pcactiveuntil = $now + self::PC_HEARTBEAT_TIMEOUT_SECONDS;
             $existing->consenttime = $consenttime;
             $existing->timemodified = $now;
             $DB->update_record('quizaccess_triview_ses', $existing);
-            self::clear_grace_tokens((int) $existing->id, (int) $existing->userid);
+            if ($revokeexisting) {
+                self::clear_grace_tokens((int) $existing->id, (int) $existing->userid);
+            } else if (self::is_valid_token_format($prevhash)) {
+                self::add_grace_token((int) $existing->id, (int) $existing->userid, $prevhash, $now);
+            }
 
             return [
                 'session' => $existing,
@@ -1502,50 +1569,69 @@ class session_manager {
         global $DB;
 
         $sessionid = (int) $session->id;
-        $totalcaps = (int) $DB->count_records('quizaccess_triview_cap', ['sessionid' => $sessionid]);
+        $now = time();
+        $paircutoff = $now - 60;
+        $notecmp = $DB->sql_compare_text('notes', 32);
+        $stats = $DB->get_record_sql(
+            "SELECT COUNT(id) AS totalcaps,
+                    COALESCE(SUM(CASE WHEN sourcetype = 'audio' THEN 1 ELSE 0 END), 0) AS audiocaps,
+                    COALESCE(MAX(CASE WHEN sourcetype = 'audio' THEN timecreated ELSE 0 END), 0) AS lastaudio,
+                    COALESCE(SUM(CASE WHEN sourcetype = 'sidecam' AND {$notecmp} = :pairnote
+                        AND timecreated > :paircutoff THEN 1 ELSE 0 END), 0) AS recentpairs,
+                    COALESCE(MAX(CASE WHEN sourcetype = :stinc AND incidentflag = 1
+                        THEN timecreated ELSE 0 END), 0) AS lastinc,
+                    COALESCE(MAX(CASE WHEN sourcetype = :strut AND incidentflag = 0
+                        AND (notes IS NULL OR {$notecmp} <> :rutpairnote) THEN timecreated ELSE 0 END), 0) AS lastrut
+               FROM {quizaccess_triview_cap}
+              WHERE sessionid = :sessionid",
+            [
+                'pairnote' => 'pair_test',
+                'paircutoff' => $paircutoff,
+                'stinc' => $sourcetype,
+                'strut' => $sourcetype,
+                'rutpairnote' => 'pair_test',
+                'sessionid' => $sessionid,
+            ]
+        );
+
+        $totalcaps = $stats ? (int) $stats->totalcaps : 0;
         if ($totalcaps >= self::MAX_CAPTURES_PER_SESSION) {
             return 'quota_exceeded';
         }
 
+        $recentpairs = $stats ? (int) $stats->recentpairs : 0;
         if ($session->status === self::STATUS_PREFLIGHT) {
             if ($totalcaps >= self::MAX_PREFLIGHT_CAPTURES_PER_SESSION) {
                 return 'quota_exceeded';
             }
-            if ($ispairtest && !self::consume_rate_limit('cap_pair_' . $sessionid, 5, 60)) {
+            if ($ispairtest && $recentpairs >= 5) {
                 return 'rate_limited';
             }
             return null;
         }
 
         if ($sourcetype === 'audio') {
-            $audiocount = (int) $DB->count_records('quizaccess_triview_cap', [
-                'sessionid' => $sessionid,
-                'sourcetype' => 'audio',
-            ]);
+            $audiocount = $stats ? (int) $stats->audiocaps : 0;
+            $lastaudio = $stats ? (int) $stats->lastaudio : 0;
             if ($audiocount >= self::MAX_AUDIO_CLIPS_PER_SESSION) {
                 return 'quota_exceeded';
             }
-            if (!self::consume_rate_limit('cap_audio_' . $sessionid, 1, self::AUDIO_MIN_INTERVAL_SECONDS)) {
+            if ($lastaudio > 0 && ($now - $lastaudio) < self::AUDIO_MIN_INTERVAL_SECONDS) {
                 return 'rate_limited';
             }
             return null;
         }
 
         if ($isincident) {
-            if (
-                !self::consume_rate_limit(
-                    'cap_inc_' . $sessionid . '_' . $sourcetype,
-                    1,
-                    self::INCIDENT_CAPTURE_MIN_INTERVAL_SECONDS
-                )
-            ) {
+            $lastinc = $stats ? (int) $stats->lastinc : 0;
+            if ($lastinc > 0 && ($now - $lastinc) < self::INCIDENT_CAPTURE_MIN_INTERVAL_SECONDS) {
                 return 'rate_limited';
             }
             return null;
         }
 
         if ($ispairtest) {
-            if (!self::consume_rate_limit('cap_pair_' . $sessionid, 5, 60)) {
+            if ($recentpairs >= 5) {
                 return 'rate_limited';
             }
             return null;
@@ -1553,7 +1639,8 @@ class session_manager {
 
         $interval = max(10, (int) ($cfg->shotinterval ?? 30));
         $minwindow = max(3, (int) floor($interval * 0.4));
-        if (!self::consume_rate_limit('cap_rut_' . $sessionid . '_' . $sourcetype, 1, $minwindow)) {
+        $lastrut = $stats ? (int) $stats->lastrut : 0;
+        if ($lastrut > 0 && ($now - $lastrut) < $minwindow) {
             return 'rate_limited';
         }
 
@@ -1717,25 +1804,22 @@ class session_manager {
             return false;
         }
 
-        foreach (['webcam', 'screen', 'audio', 'focus', 'translate'] as $sourcetype) {
-            $records = $DB->get_records_select(
-                'quizaccess_triview_cap',
-                'sessionid = :sessionid AND sourcetype = :sourcetype AND (fileid IS NULL OR incidentflag = 0)',
-                ['sessionid' => $sessionid, 'sourcetype' => $sourcetype],
-                'id DESC',
-                'id, incidentflag',
-                0,
-                1
-            );
-            if ($records) {
-                $latest = reset($records);
-                if ((int) $latest->incidentflag === 1) {
-                    return true;
-                }
-            }
+        $maxrows = $DB->get_records_sql(
+            "SELECT sourcetype, MAX(id) AS maxid
+               FROM {quizaccess_triview_cap}
+              WHERE sessionid = :sessionid
+                AND sourcetype IN ('webcam', 'screen', 'audio', 'focus', 'translate')
+                AND (fileid IS NULL OR incidentflag = 0)
+           GROUP BY sourcetype",
+            ['sessionid' => $sessionid]
+        );
+        if (empty($maxrows)) {
+            return false;
         }
 
-        return false;
+        $ids = array_map(static fn(\stdClass $row): int => (int) $row->maxid, $maxrows);
+        [$insql, $inparams] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'opinc');
+        return $DB->record_exists_select('quizaccess_triview_cap', "id {$insql} AND incidentflag = 1", $inparams);
     }
 
     /**

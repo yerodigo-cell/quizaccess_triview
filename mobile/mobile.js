@@ -35,11 +35,17 @@
         return;
     }
     var TOKEN_STORAGE_KEY = "quizaccess_triview_mobile_tok";
-    var HEARTBEAT_MS = 4000;
-    var STANDBY_HEARTBEAT_MS = 2000;
-    var INIT_TIMEOUT_MS = 8000;
-    var HEARTBEAT_TIMEOUT_MS = 8000;
-    var UPLOAD_TIMEOUT_MS = 15000;
+    var TOKEN_R_STORAGE_KEY = "quizaccess_triview_mobile_tok_r";
+    var HEARTBEAT_MS = 8000;
+    var PREPAIR_HEARTBEAT_MS = 15000;
+    var STANDBY_FAST_MS = 5000;
+    var STANDBY_MED_MS = 10000;
+    var STANDBY_SLOW_MS = 20000;
+    var STANDBY_MAX_AUTO_MS = 600000;
+    var INIT_TIMEOUT_MS = 15000;
+    var HEARTBEAT_TIMEOUT_MS = 15000;
+    var UPLOAD_TIMEOUT_MS = 25000;
+    var MUTE_DISCONNECT_DEBOUNCE_MS = 2500;
     var LANDSCAPE_IDEAL_W = 1280;
     var LANDSCAPE_IDEAL_H = 720;
     var PORTRAIT_IDEAL_W = 640;
@@ -71,6 +77,8 @@
     var captureCountEl = document.getElementById("tv-capture-count");
     var activeView = document.getElementById("tv-active-view");
     var standbyView = document.getElementById("tv-standby-view");
+    var standbyHintEl = document.getElementById("tv-standby-hint");
+    var standbyReconnectBtn = document.getElementById("tv-standby-reconnect-btn");
     var finishedView = document.getElementById("tv-finished-view");
     var finishedCard = document.getElementById("tv-finished-card");
     var finishedIcon = document.getElementById("tv-finished-icon");
@@ -95,6 +103,10 @@
     var resumingFromStandby = false;
     var heartbeatInFlight = false;
     var pairingInFlight = false;
+    var initCompleted = !CFG.needsInit;
+    var initPendingRetry = false;
+    var standbyEnteredAt = 0;
+    var standbyPaused = false;
     var terminated = false;
 
     var BANNER_ICONS = {
@@ -292,9 +304,20 @@
         return match ? match[1] : "";
     }
 
+    function extractQueryR() {
+        try {
+            var search = String(window.location.search || "");
+            var match = search.match(/[?&]r=([a-f0-9]+)/i);
+            return match ? match[1].toLowerCase() : "";
+        } catch (e) {
+            return "";
+        }
+    }
+
     function clearStoredToken() {
         try {
             window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+            window.sessionStorage.removeItem(TOKEN_R_STORAGE_KEY);
         } catch (e) {}
     }
 
@@ -305,6 +328,10 @@
         CFG.token = String(tok).trim();
         try {
             window.sessionStorage.setItem(TOKEN_STORAGE_KEY, CFG.token);
+            var currentR = extractQueryR();
+            if (currentR) {
+                window.sessionStorage.setItem(TOKEN_R_STORAGE_KEY, currentR);
+            }
         } catch (e) {}
     }
 
@@ -341,7 +368,11 @@
         try {
             var saved = window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
             if (isValidToken(saved)) {
-                return saved;
+                var currentR = extractQueryR();
+                var savedR = window.sessionStorage.getItem(TOKEN_R_STORAGE_KEY) || "";
+                if (!currentR || currentR === savedR) {
+                    return saved;
+                }
             }
         } catch (e) {}
         return "";
@@ -368,13 +399,11 @@
         }
         terminated = true;
         isStandby = false;
+        standbyPaused = false;
         resumingFromStandby = false;
         clearStoredToken();
         clearMuteRecoveryTimer();
-        if (heartbeatTimer !== null) {
-            window.clearInterval(heartbeatTimer);
-            heartbeatTimer = null;
-        }
+        clearHeartbeatTimer();
         if (captureTimer !== null) {
             window.clearTimeout(captureTimer);
             captureTimer = null;
@@ -499,20 +528,27 @@
                     sendDisconnect();
                 });
                 track.addEventListener("mute", function() {
-                    if (terminated || stream !== mediaStream) {
+                    if (terminated || isStandby || stream !== mediaStream) {
                         return;
                     }
-                    setBadge("error", CFG.strings.pausedBadge);
-                    heartbeatStatus.textContent = CFG.strings.heartbeatLost;
-                    setTileState(heartbeatTile, "error");
-                    sendDisconnect();
+                    clearMuteRecoveryTimer();
+                    muteRecoveryTimer = window.setTimeout(function() {
+                        muteRecoveryTimer = null;
+                        if (terminated || isStandby || stream !== mediaStream || isCameraActive()) {
+                            return;
+                        }
+                        setBadge("error", CFG.strings.pausedBadge);
+                        heartbeatStatus.textContent = CFG.strings.heartbeatLost;
+                        setTileState(heartbeatTile, "error");
+                        sendDisconnect();
+                    }, MUTE_DISCONNECT_DEBOUNCE_MS);
                 });
                 track.addEventListener("unmute", function() {
                     if (terminated || stream !== mediaStream) {
                         return;
                     }
                     clearMuteRecoveryTimer();
-                    if (isPaired && isCameraActive() && document.visibilityState !== "hidden") {
+                    if (initCompleted && isPaired && isCameraActive() && document.visibilityState !== "hidden") {
                         isDisconnectedState = false;
                         sendHeartbeat();
                     }
@@ -520,8 +556,8 @@
             }
 
             return video.play().catch(function() {}).then(function() {
-                if (!terminated && !isStandby && isCameraActive()) {
-                    startHeartbeatLoop();
+                if (!terminated && !isStandby && initCompleted && isPaired && isCameraActive()) {
+                    startHeartbeatLoop(HEARTBEAT_MS);
                 }
             });
         }).catch(function(err) {
@@ -702,9 +738,12 @@
             return;
         }
         isStandby = true;
+        standbyEnteredAt = Date.now();
+        standbyPaused = false;
         isPaired = false;
         isDisconnectedState = false;
         clearMuteRecoveryTimer();
+        clearHeartbeatTimer();
         if (captureTimer !== null) {
             window.clearTimeout(captureTimer);
             captureTimer = null;
@@ -719,6 +758,9 @@
             wl.release().catch(function() {});
         }
         setBadge("pending", CFG.strings.standbyBadge);
+        if (standbyHintEl && CFG.strings.standbyHint) {
+            standbyHintEl.textContent = CFG.strings.standbyHint;
+        }
         if (activeView) {
             activeView.classList.add("tv-hidden");
         }
@@ -727,7 +769,7 @@
         }
         document.body.classList.add("tv-state-page");
         window.scrollTo(0, 0);
-        startHeartbeatLoop(STANDBY_HEARTBEAT_MS);
+        startHeartbeatLoop(STANDBY_FAST_MS);
     }
 
     function resumeFromStandby(data) {
@@ -736,6 +778,7 @@
         }
         resumingFromStandby = true;
         isStandby = false;
+        standbyPaused = false;
         isPaired = false;
         isDisconnectedState = false;
         if (data && data.status) {
@@ -899,15 +942,63 @@
         }, delayMs);
     }
 
+    function clearHeartbeatTimer() {
+        if (heartbeatTimer !== null) {
+            window.clearTimeout(heartbeatTimer);
+            heartbeatTimer = null;
+        }
+    }
+
+    function computeNextHeartbeatDelayMs() {
+        if (isStandby) {
+            if (standbyPaused) {
+                return 0;
+            }
+            var elapsed = standbyEnteredAt > 0 ? (Date.now() - standbyEnteredAt) : 0;
+            if (elapsed >= STANDBY_MAX_AUTO_MS) {
+                standbyPaused = true;
+                if (standbyHintEl && CFG.strings.standbyPausedHint) {
+                    standbyHintEl.textContent = CFG.strings.standbyPausedHint;
+                }
+                return 0;
+            }
+            if (elapsed < 30000) {
+                return STANDBY_FAST_MS;
+            }
+            if (elapsed < 120000) {
+                return STANDBY_MED_MS;
+            }
+            return STANDBY_SLOW_MS;
+        }
+        if (!isPaired) {
+            return PREPAIR_HEARTBEAT_MS;
+        }
+        var jitter = Math.round((Math.random() - 0.5) * 1000);
+        return HEARTBEAT_MS + jitter;
+    }
+
+    function scheduleNextHeartbeat(customDelayMs) {
+        clearHeartbeatTimer();
+        if (terminated || !initCompleted || !CFG.token) {
+            return;
+        }
+        var delay = (customDelayMs && customDelayMs > 0) ? customDelayMs : computeNextHeartbeatDelayMs();
+        if (!delay || delay <= 0) {
+            return;
+        }
+        heartbeatIntervalMs = delay;
+        heartbeatTimer = window.setTimeout(function() {
+            heartbeatTimer = null;
+            sendHeartbeat();
+        }, delay);
+    }
+
     function sendHeartbeat() {
-        if (
-            terminated ||
-            !CFG.token ||
-            document.visibilityState === "hidden" ||
-            heartbeatInFlight ||
-            pairingInFlight ||
-            resumingFromStandby
-        ) {
+        if (terminated || !CFG.token || !initCompleted || (isStandby && standbyPaused)) {
+            return;
+        }
+        if (document.visibilityState === "hidden" || heartbeatInFlight || pairingInFlight || resumingFromStandby) {
+            scheduleNextHeartbeat();
             return;
         }
         var activeCam = !isStandby && isPaired && isCameraActive();
@@ -943,20 +1034,17 @@
             }
         }).finally(function() {
             heartbeatInFlight = false;
+            if (!terminated && initCompleted && !(isStandby && standbyPaused)) {
+                scheduleNextHeartbeat();
+            }
         });
     }
 
     function startHeartbeatLoop(intervalMs) {
-        var targetMs = (intervalMs && intervalMs > 0) ? intervalMs : (isStandby ? STANDBY_HEARTBEAT_MS : HEARTBEAT_MS);
-        if (heartbeatTimer !== null) {
-            if (heartbeatIntervalMs === targetMs) {
-                return;
-            }
-            window.clearInterval(heartbeatTimer);
-            heartbeatTimer = null;
+        if (terminated || !initCompleted || !CFG.token) {
+            return;
         }
-        heartbeatIntervalMs = targetMs;
-        heartbeatTimer = window.setInterval(sendHeartbeat, heartbeatIntervalMs);
+        scheduleNextHeartbeat(intervalMs);
     }
 
     function switchCamera() {
@@ -991,7 +1079,22 @@
         });
     }
 
-    testBtn.addEventListener("click", function() {
+    if (standbyReconnectBtn) {
+        standbyReconnectBtn.addEventListener("click", function() {
+            if (terminated) {
+                return;
+            }
+            standbyEnteredAt = Date.now();
+            standbyPaused = false;
+            if (standbyHintEl && CFG.strings.standbyHint) {
+                standbyHintEl.textContent = CFG.strings.standbyHint;
+            }
+            sendHeartbeat();
+            scheduleNextHeartbeat(STANDBY_FAST_MS);
+        });
+    }
+
+    function triggerPairTest() {
         if (pairingInFlight || terminated) {
             return;
         }
@@ -1023,7 +1126,7 @@
                 flashCaptureSuccess();
                 heartbeatStatus.textContent = CFG.strings.heartbeatOk;
                 setTileState(heartbeatTile, "ok");
-                startHeartbeatLoop();
+                startHeartbeatLoop(HEARTBEAT_MS);
                 updateSessionUI(data);
             }
         }).catch(function(err) {
@@ -1035,6 +1138,23 @@
             pairingInFlight = false;
             testBtn.disabled = false;
         });
+    }
+
+    testBtn.addEventListener("click", function() {
+        if (pairingInFlight || terminated) {
+            return;
+        }
+        if (!initCompleted || initPendingRetry) {
+            initPendingRetry = false;
+            testBtn.disabled = true;
+            setBadge("pending", CFG.strings.connecting);
+            setBanner("info", CFG.strings.connecting);
+            requestWakeLock();
+            startCamera(false).catch(function() {});
+            runInit(0, true);
+            return;
+        }
+        triggerPairTest();
     });
 
     window.addEventListener("pagehide", sendDisconnect);
@@ -1052,7 +1172,13 @@
         }
         if (document.visibilityState === "visible") {
             if (isStandby) {
+                standbyEnteredAt = Date.now();
+                standbyPaused = false;
+                if (standbyHintEl && CFG.strings.standbyHint) {
+                    standbyHintEl.textContent = CFG.strings.standbyHint;
+                }
                 sendHeartbeat();
+                scheduleNextHeartbeat(STANDBY_FAST_MS);
                 return;
             }
             requestWakeLock();
@@ -1184,7 +1310,7 @@
         return;
     }
 
-    function runInit(attempt) {
+    function runInit(attempt, pairAfterInit) {
         fetchWithTimeout(CFG.apiUrl, {
             method: "POST",
             headers: {"Content-Type": "application/json"},
@@ -1192,7 +1318,9 @@
             credentials: "omit",
             cache: "no-store"
         }, INIT_TIMEOUT_MS).then(function(response) {
-            return response.json().then(function(data) {
+            return response.json().catch(function() {
+                return {};
+            }).then(function(data) {
                 return {status: response.status, ok: response.ok, data: data};
             });
         }).then(function(res) {
@@ -1201,10 +1329,19 @@
                 terminateSession(data.status === "finished", data.message);
                 return;
             }
-            if (!res.ok || !data.ok) {
+            if (res.status === 401 && data.error === "invalid_token") {
                 terminateSession(false, data.message || CFG.strings.errorInvalidToken);
                 return;
             }
+            if (res.status === 403 && data.error === "session_expired") {
+                terminateSession(false, data.message || CFG.strings.errorExpired);
+                return;
+            }
+            if (!res.ok || !data.ok) {
+                throw new Error(data.message || CFG.strings.errorUpload);
+            }
+            initCompleted = true;
+            initPendingRetry = false;
             if (data.sessiontoken) {
                 setActiveToken(data.sessiontoken);
             }
@@ -1228,17 +1365,29 @@
             }
             setBadge("pending", CFG.strings.pendingBadge);
             setBanner("info", CFG.strings.pairingStep);
-            bootMonitoring();
-        }).catch(function() {
-            if (attempt < 2 && !terminated) {
-                window.setTimeout(function() {
-                    if (!terminated) {
-                        runInit(attempt + 1);
-                    }
-                }, 400);
+            if (pairAfterInit) {
+                triggerPairTest();
                 return;
             }
-            terminateSession(false, CFG.strings.heartbeatLost || CFG.strings.errorUpload);
+            bootMonitoring();
+        }).catch(function() {
+            if (attempt < 3 && !terminated) {
+                var retryDelays = [1200, 2500, 4500];
+                var delay = retryDelays[attempt] || 3000;
+                window.setTimeout(function() {
+                    if (!terminated) {
+                        runInit(attempt + 1, pairAfterInit);
+                    }
+                }, delay);
+                return;
+            }
+            if (!terminated) {
+                initPendingRetry = true;
+                testBtn.disabled = false;
+                setBadge("error", CFG.strings.pausedBadge);
+                setBanner("error", CFG.strings.heartbeatLost || CFG.strings.errorUpload);
+                syncInitOverlay();
+            }
         });
     }
 
@@ -1250,8 +1399,9 @@
         startCamera(false).catch(function() {
             // Keep camera activation overlay ready if permission requires user gesture.
         });
-        runInit(0);
+        runInit(0, false);
     } else {
+        initCompleted = true;
         clearTokenFromAddressBar();
         bootMonitoring();
     }

@@ -23,6 +23,7 @@
  */
 
 define('NO_MOODLE_COOKIES', true);
+define('NO_DEBUG_DISPLAY', true);
 
 require_once(__DIR__ . '/../../../../config.php');
 
@@ -57,12 +58,15 @@ $isfinished = false;
 if (!$needsinit) {
     $session = session_manager::get_session_by_raw_token($token);
     if (!$session) {
-        $ipbucket = 'invip_' . md5(getremoteaddr());
-        if (session_manager::is_rate_limited($ipbucket, 40)) {
+        $ipaddr = getremoteaddr();
+        $tokbucket = 'invtok_' . md5($ipaddr . ':' . substr($token, 0, 12));
+        $ipbucket = 'invipall_' . md5($ipaddr);
+        if (session_manager::is_rate_limited($tokbucket, 60) || session_manager::is_rate_limited($ipbucket, 300)) {
             http_response_code(429);
             $stateerror = get_string('error_rate_limited', 'quizaccess_triview');
         } else {
-            session_manager::consume_rate_limit($ipbucket, 40, 60);
+            session_manager::consume_rate_limit($tokbucket, 60, 60);
+            session_manager::consume_rate_limit($ipbucket, 300, 60);
         }
     }
 }
@@ -139,6 +143,8 @@ $jsconfig = [
         'standbyBadge' => get_string('mobile_standby_badge', 'quizaccess_triview'),
         'standbyHint' => get_string('mobile_standby_hint', 'quizaccess_triview'),
         'standbyMessage' => get_string('mobile_standby_message', 'quizaccess_triview'),
+        'standbyPausedHint' => get_string('mobile_standby_paused_hint', 'quizaccess_triview'),
+        'standbyReconnect' => get_string('mobile_standby_reconnect', 'quizaccess_triview'),
         'standbyTitle' => get_string('mobile_standby_title', 'quizaccess_triview'),
         'switchCamera' => get_string('mobile_camera_switch', 'quizaccess_triview'),
         'connecting' => get_string('mobile_status_connecting', 'quizaccess_triview'),
@@ -244,6 +250,7 @@ HTML;
     $standbytitle = s(get_string('mobile_standby_title', 'quizaccess_triview'));
     $standbymsg = s(get_string('mobile_standby_message', 'quizaccess_triview'));
     $standbyhint = s(get_string('mobile_standby_hint', 'quizaccess_triview'));
+    $standbyreconnect = s(get_string('mobile_standby_reconnect', 'quizaccess_triview'));
     $handtappath =
         'M19 33.5V14.5a2.5 2.5 0 0 1 5 0V24a2.1 2.1 0 0 1 4.2 0v1.5' .
         'a2.05 2.05 0 0 1 4.1 0V27a1.95 1.95 0 0 1 3.9 0v5.5' .
@@ -383,7 +390,10 @@ HTML;
                 </span>
                 <h2 id="tv-standby-title" class="tv-state-title">{$standbytitle}</h2>
                 <p id="tv-standby-msg" class="tv-state-msg">{$standbymsg}</p>
-                <p class="tv-standby-hint">{$standbyhint}</p>
+                <p id="tv-standby-hint" class="tv-standby-hint">{$standbyhint}</p>
+                <button type="button" id="tv-standby-reconnect-btn" class="tv-btn tv-btn--primary tv-btn--standby-reconnect">
+                    <span>{$standbyreconnect}</span>
+                </button>
             </section>
         </main>
 

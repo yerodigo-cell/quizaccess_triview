@@ -23,6 +23,8 @@
  */
 
 define('NO_MOODLE_COOKIES', true);
+define('AJAX_SCRIPT', true);
+define('NO_DEBUG_DISPLAY', true);
 
 require_once(__DIR__ . '/../../../../config.php');
 
@@ -134,15 +136,18 @@ if (!empty($lang) && function_exists('force_current_language')) {
 
 $session = session_manager::get_session_by_raw_token((string) $token);
 if (!$session) {
-    $ipbucket = 'invip_' . md5(getremoteaddr());
-    if (session_manager::is_rate_limited($ipbucket, 40)) {
+    $ipaddr = getremoteaddr();
+    $tokbucket = 'invtok_' . md5($ipaddr . ':' . substr((string) $token, 0, 12));
+    $ipbucket = 'invipall_' . md5($ipaddr);
+    if (session_manager::is_rate_limited($tokbucket, 60) || session_manager::is_rate_limited($ipbucket, 300)) {
         quizaccess_triview_mobile_json(429, [
             'ok' => false,
             'error' => 'rate_limited',
             'message' => get_string('error_rate_limited', 'quizaccess_triview'),
         ]);
     }
-    session_manager::consume_rate_limit($ipbucket, 40, 60);
+    session_manager::consume_rate_limit($tokbucket, 60, 60);
+    session_manager::consume_rate_limit($ipbucket, 300, 60);
     quizaccess_triview_mobile_json(401, [
         'ok' => false,
         'error' => 'invalid_token',
@@ -298,7 +303,7 @@ switch ($action) {
             ) {
                 $newstatus = session_manager::STATUS_ACTIVE;
             }
-            $sessiontoken = session_manager::rotate_exclusive_mobile_token($session, $now, $newstatus, true);
+            $sessiontoken = session_manager::rotate_exclusive_mobile_token($session, $now, $newstatus, true, $usedhash);
         }
 
         $response = [
@@ -364,17 +369,22 @@ switch ($action) {
         if ($session->tokenhash !== $usedhash) {
             session_manager::promote_token_hash($session, $usedhash);
         }
-        $update = (object) [
-            'id' => (int) $session->id,
-            'mobilepaired' => 1,
-            'lastheartbeat' => $now,
-            'status' => $newstatus,
-            'timemodified' => $now,
-        ];
-        $DB->update_record('quizaccess_triview_ses', $update);
-        $session->mobilepaired = 1;
-        $session->lastheartbeat = $now;
-        $session->status = $newstatus;
+        $needsdbupdate = ((int) $session->mobilepaired !== 1) ||
+            ($session->status !== $newstatus) ||
+            (($now - (int) $session->lastheartbeat) >= 4);
+        if ($needsdbupdate) {
+            $update = (object) [
+                'id' => (int) $session->id,
+                'mobilepaired' => 1,
+                'lastheartbeat' => $now,
+                'status' => $newstatus,
+                'timemodified' => $now,
+            ];
+            $DB->update_record('quizaccess_triview_ses', $update);
+            $session->mobilepaired = 1;
+            $session->lastheartbeat = $now;
+            $session->status = $newstatus;
+        }
 
         quizaccess_triview_mobile_json(200, [
             'ok' => true,
@@ -384,7 +394,7 @@ switch ($action) {
             'mobilepaired' => (int) $session->mobilepaired === 1,
             'pcactive' => true,
             'standby' => false,
-            'lastheartbeat' => $now,
+            'lastheartbeat' => (int) $session->lastheartbeat,
             'shotinterval' => (int) $cfg->shotinterval,
         ]);
         break;

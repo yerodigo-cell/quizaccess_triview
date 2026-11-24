@@ -68,6 +68,12 @@ class create_session extends external_api {
                 VALUE_DEFAULT,
                 false
             ),
+            'revokeexisting' => new external_value(
+                PARAM_BOOL,
+                'Immediately revoke prior mobile tokens when forcing a refresh.',
+                VALUE_DEFAULT,
+                false
+            ),
         ]);
     }
 
@@ -80,6 +86,7 @@ class create_session extends external_api {
      * @param bool $forcerefresh Force rotating the pairing token.
      * @param int $sessionid Existing session ID to reuse when not refreshing.
      * @param bool $isfallbackmobile Whether authorized mobile contingency is active.
+     * @param bool $revokeexisting Immediately revoke previous mobile tokens instead of keeping a grace window.
      * @return array Session details and local SVG QR markup when token is available.
      */
     public static function execute(
@@ -88,7 +95,8 @@ class create_session extends external_api {
         bool $consentaccepted = false,
         bool $forcerefresh = false,
         int $sessionid = 0,
-        bool $isfallbackmobile = false
+        bool $isfallbackmobile = false,
+        bool $revokeexisting = false
     ): array {
         global $CFG, $DB, $SESSION, $USER;
 
@@ -99,6 +107,7 @@ class create_session extends external_api {
             'forcerefresh' => $forcerefresh,
             'sessionid' => $sessionid,
             'isfallbackmobile' => $isfallbackmobile,
+            'revokeexisting' => $revokeexisting,
         ]);
 
         [$course, $cm] = get_course_and_cm_from_cmid($params['cmid'], 'quiz');
@@ -174,7 +183,8 @@ class create_session extends external_api {
             (bool) $params['consentaccepted'],
             (bool) $params['forcerefresh'],
             (int) $params['sessionid'],
-            (bool) $params['isfallbackmobile']
+            (bool) $params['isfallbackmobile'],
+            (bool) $params['revokeexisting']
         );
 
         $session = $result['session'];

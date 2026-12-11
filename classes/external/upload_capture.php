@@ -118,7 +118,8 @@ class upload_capture extends external_api {
             session_manager::is_session_expired($session) ||
             !in_array($session->status, [session_manager::STATUS_ACTIVE, session_manager::STATUS_PAUSED], true) ||
             (int) $session->consenttime <= 0 ||
-            empty($session->attemptid)
+            empty($session->attemptid) ||
+            !session_manager::is_channel_enabled($cfg, $params['sourcetype'], $session)
         ) {
             throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
         }
@@ -140,12 +141,14 @@ class upload_capture extends external_api {
         $storednotes = $cleannotes !== '' ? $cleannotes : null;
         $flag = ($params['sourcetype'] === 'audio') ? 1 : (!empty($params['incidentflag']) ? 1 : 0);
 
+        $estimatedbytes = max(1, (int) floor(strlen((string) $params['imagedata']) * 3 / 4));
         $limiterror = session_manager::check_capture_rate_and_quota(
             $session,
             $cfg,
             $params['sourcetype'],
             $flag === 1,
-            false
+            false,
+            $estimatedbytes
         );
         if ($limiterror === 'rate_limited') {
             throw new \moodle_exception('error_rate_limited', 'quizaccess_triview');

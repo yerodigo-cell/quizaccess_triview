@@ -86,7 +86,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
     ]);
 }
 
-$maxjsonbytes = 786432;
+$maxjsonbytes = 327680;
 $contentlength = isset($_SERVER['CONTENT_LENGTH']) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
 if ($contentlength > $maxjsonbytes) {
     quizaccess_triview_mobile_json(413, [
@@ -114,17 +114,15 @@ if (stripos($contenttype, 'application/json') !== false) {
 }
 
 $token = ($jsonbody !== null && isset($jsonbody['t']))
-    ? trim((string) $jsonbody['t'])
-    : (isset($_POST['t']) ? trim((string) $_POST['t']) : '');
+    ? clean_param(trim((string) $jsonbody['t']), PARAM_ALPHANUM)
+    : optional_param('t', '', PARAM_ALPHANUM);
 $action = ($jsonbody !== null && isset($jsonbody['action']))
     ? clean_param((string) $jsonbody['action'], PARAM_ALPHANUMEXT)
-    : (isset($_POST['action']) ? clean_param((string) $_POST['action'], PARAM_ALPHANUMEXT) : '');
+    : optional_param('action', '', PARAM_ALPHANUMEXT);
 if ($jsonbody !== null && array_key_exists('cameraactive', $jsonbody)) {
     $cameraactive = !empty($jsonbody['cameraactive']);
-} else if (array_key_exists('cameraactive', $_POST)) {
-    $cameraactive = clean_param((string) $_POST['cameraactive'], PARAM_INT) === 1;
 } else {
-    $cameraactive = true;
+    $cameraactive = optional_param('cameraactive', 1, PARAM_INT) === 1;
 }
 
 $lang = ($jsonbody !== null && isset($jsonbody['lang']))
@@ -134,18 +132,19 @@ if (!empty($lang) && function_exists('force_current_language')) {
     force_current_language($lang);
 }
 
+$ipaddr = getremoteaddr();
+$tokbucket = 'invtok_' . md5($ipaddr . ':' . substr((string) $token, 0, 12));
+$ipbucket = 'invipall_' . md5($ipaddr);
+if (session_manager::is_rate_limited($tokbucket, 60) || session_manager::is_rate_limited($ipbucket, 300)) {
+    quizaccess_triview_mobile_json(429, [
+        'ok' => false,
+        'error' => 'rate_limited',
+        'message' => get_string('error_rate_limited', 'quizaccess_triview'),
+    ]);
+}
+
 $session = session_manager::get_session_by_raw_token((string) $token);
 if (!$session) {
-    $ipaddr = getremoteaddr();
-    $tokbucket = 'invtok_' . md5($ipaddr . ':' . substr((string) $token, 0, 12));
-    $ipbucket = 'invipall_' . md5($ipaddr);
-    if (session_manager::is_rate_limited($tokbucket, 60) || session_manager::is_rate_limited($ipbucket, 300)) {
-        quizaccess_triview_mobile_json(429, [
-            'ok' => false,
-            'error' => 'rate_limited',
-            'message' => get_string('error_rate_limited', 'quizaccess_triview'),
-        ]);
-    }
     session_manager::consume_rate_limit($tokbucket, 60, 60);
     session_manager::consume_rate_limit($ipbucket, 300, 60);
     quizaccess_triview_mobile_json(401, [
@@ -167,9 +166,10 @@ $now = time();
 session_manager::sync_session_with_attempt($session, $now);
 $cfg = session_manager::get_quiz_config((int) $session->quizid);
 
-if (empty($cfg->enabled) || session_manager::is_session_expired($session, $now)) {
+if (empty($cfg->enabled) || empty($cfg->reqsidecam) || session_manager::is_session_expired($session, $now)) {
     if (
         !empty($cfg->enabled) &&
+        !empty($cfg->reqsidecam) &&
         $session->status !== session_manager::STATUS_FINISHED &&
         $session->status !== session_manager::STATUS_EXPIRED
     ) {
@@ -235,6 +235,9 @@ switch ($action) {
             ]);
         }
 
+        $wasactiveattempt = !empty($session->attemptid) &&
+            $session->status === session_manager::STATUS_ACTIVE &&
+            $pcactive;
         $newstatus = ($session->status === session_manager::STATUS_PREFLIGHT)
             ? session_manager::STATUS_PREFLIGHT
             : session_manager::STATUS_PAUSED;
@@ -246,6 +249,16 @@ switch ($action) {
         ]);
         $session->mobilepaired = 0;
         $session->status = $newstatus;
+
+        if ($wasactiveattempt) {
+            session_manager::record_server_sidecam_event(
+                $session,
+                'mobile_disconnected',
+                get_string('incident_mobile_disconnected', 'quizaccess_triview'),
+                15,
+                $now
+            );
+        }
 
         quizaccess_triview_mobile_json(200, [
             'ok' => true,
@@ -275,7 +288,12 @@ switch ($action) {
             ]);
         }
 
-        $limiterror = session_manager::check_capture_rate_and_quota($session, $cfg, 'sidecam', false, true);
+        $incomingpairbytes = !empty($_FILES['image']['size'])
+            ? (int) $_FILES['image']['size']
+            : (($jsonbody !== null && !empty($jsonbody['image']) && is_string($jsonbody['image']))
+                ? max(1, (int) floor(strlen($jsonbody['image']) * 3 / 4))
+                : 1);
+        $limiterror = session_manager::check_capture_rate_and_quota($session, $cfg, 'sidecam', false, true, $incomingpairbytes);
         if ($limiterror !== null) {
             quizaccess_triview_mobile_json(429, [
                 'ok' => false,
@@ -297,6 +315,20 @@ switch ($action) {
         $newstatus = (string) $session->status;
         $sessiontoken = null;
         if ($cameraactive) {
+            $prevhb = (int) $session->lastheartbeat;
+            if (
+                !empty($session->attemptid) &&
+                $prevhb > 0 &&
+                ($now - $prevhb) > session_manager::HEARTBEAT_TIMEOUT_SECONDS
+            ) {
+                session_manager::record_server_sidecam_event(
+                    $session,
+                    'heartbeat_lost',
+                    get_string('incident_heartbeat_lost', 'quizaccess_triview'),
+                    15,
+                    min($now, $prevhb + session_manager::HEARTBEAT_TIMEOUT_SECONDS)
+                );
+            }
             if (
                 $session->status === session_manager::STATUS_PAUSED &&
                 !session_manager::has_open_non_sidecam_incidents((int) $session->id)
@@ -304,6 +336,15 @@ switch ($action) {
                 $newstatus = session_manager::STATUS_ACTIVE;
             }
             $sessiontoken = session_manager::rotate_exclusive_mobile_token($session, $now, $newstatus, true, $usedhash);
+            if ($newstatus === session_manager::STATUS_ACTIVE && !empty($session->attemptid)) {
+                session_manager::record_server_sidecam_event(
+                    $session,
+                    'source_restored',
+                    get_string('incident_source_restored', 'quizaccess_triview'),
+                    5,
+                    $now
+                );
+            }
         }
 
         $response = [
@@ -358,6 +399,21 @@ switch ($action) {
             ]);
         }
 
+        $prevhb = (int) $session->lastheartbeat;
+        if (
+            !empty($session->attemptid) &&
+            $prevhb > 0 &&
+            ($now - $prevhb) > session_manager::HEARTBEAT_TIMEOUT_SECONDS
+        ) {
+            session_manager::record_server_sidecam_event(
+                $session,
+                'heartbeat_lost',
+                get_string('incident_heartbeat_lost', 'quizaccess_triview'),
+                15,
+                min($now, $prevhb + session_manager::HEARTBEAT_TIMEOUT_SECONDS)
+            );
+        }
+
         $newstatus = (string) $session->status;
         if (
             $session->status === session_manager::STATUS_PAUSED &&
@@ -384,6 +440,15 @@ switch ($action) {
             $session->mobilepaired = 1;
             $session->lastheartbeat = $now;
             $session->status = $newstatus;
+        }
+        if ($newstatus === session_manager::STATUS_ACTIVE && !empty($session->attemptid)) {
+            session_manager::record_server_sidecam_event(
+                $session,
+                'source_restored',
+                get_string('incident_source_restored', 'quizaccess_triview'),
+                5,
+                $now
+            );
         }
 
         quizaccess_triview_mobile_json(200, [
@@ -432,7 +497,12 @@ switch ($action) {
             ]);
         }
 
-        $limiterror = session_manager::check_capture_rate_and_quota($session, $cfg, 'sidecam', false, false);
+        $incomingcapbytes = !empty($_FILES['image']['size'])
+            ? (int) $_FILES['image']['size']
+            : (($jsonbody !== null && !empty($jsonbody['image']) && is_string($jsonbody['image']))
+                ? max(1, (int) floor(strlen($jsonbody['image']) * 3 / 4))
+                : 1);
+        $limiterror = session_manager::check_capture_rate_and_quota($session, $cfg, 'sidecam', false, false, $incomingcapbytes);
         if ($limiterror !== null) {
             quizaccess_triview_mobile_json(429, [
                 'ok' => false,
@@ -452,6 +522,20 @@ switch ($action) {
 
         $cap = session_manager::store_capture($session, 'sidecam', $binary, 0, null);
         if ($cameraactive) {
+            $prevhb = (int) $session->lastheartbeat;
+            if (
+                !empty($session->attemptid) &&
+                $prevhb > 0 &&
+                ($now - $prevhb) > session_manager::HEARTBEAT_TIMEOUT_SECONDS
+            ) {
+                session_manager::record_server_sidecam_event(
+                    $session,
+                    'heartbeat_lost',
+                    get_string('incident_heartbeat_lost', 'quizaccess_triview'),
+                    15,
+                    min($now, $prevhb + session_manager::HEARTBEAT_TIMEOUT_SECONDS)
+                );
+            }
             if ($session->tokenhash !== $usedhash) {
                 session_manager::promote_token_hash($session, $usedhash);
             }
@@ -472,6 +556,15 @@ switch ($action) {
             $session->mobilepaired = 1;
             $session->lastheartbeat = $now;
             $session->status = $newstatus;
+            if ($newstatus === session_manager::STATUS_ACTIVE && !empty($session->attemptid)) {
+                session_manager::record_server_sidecam_event(
+                    $session,
+                    'source_restored',
+                    get_string('incident_source_restored', 'quizaccess_triview'),
+                    5,
+                    $now
+                );
+            }
         }
 
         quizaccess_triview_mobile_json(200, [

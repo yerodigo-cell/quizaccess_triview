@@ -37,7 +37,7 @@ $capabilities = [
         'clonepermissionsfrom' => 'mod/quiz:viewreports',
     ],
     'quizaccess/triview:manage' => [
-        'riskbitmask' => RISK_CONFIG,
+        'riskbitmask' => RISK_CONFIG | RISK_DATALOSS,
         'captype' => 'write',
         'contextlevel' => CONTEXT_MODULE,
         'archetypes' => [

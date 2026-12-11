@@ -67,9 +67,21 @@ class purge_captures_task extends \core\task\scheduled_task {
                 "SELECT c.id, c.fileid
                    FROM {quizaccess_triview_cap} c
                    JOIN {quizaccess_triview_ses} s ON s.id = c.sessionid
+              LEFT JOIN {quiz_attempts} qa ON qa.id = s.attemptid
                   WHERE s.quizid = :quizid
-                    AND c.timecreated < :cutoff",
-                ['quizid' => $quizid, 'cutoff' => $cutoff]
+                    AND c.timecreated < :cutoff
+                    AND (
+                        s.status IN (:stfin, :stexp)
+                        OR (s.tokenexpires > 0 AND s.tokenexpires < :now AND (qa.id IS NULL OR qa.state <> :stinprogress))
+                    )",
+                [
+                    'quizid' => $quizid,
+                    'cutoff' => $cutoff,
+                    'stfin' => session_manager::STATUS_FINISHED,
+                    'stexp' => session_manager::STATUS_EXPIRED,
+                    'now' => $now,
+                    'stinprogress' => 'inprogress',
+                ]
             );
 
             $batch = [];

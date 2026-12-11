@@ -46,7 +46,7 @@ if (!empty($lang) && function_exists('force_current_language')) {
     force_current_language($lang);
 }
 
-$token = optional_param('t', '', PARAM_RAW_TRIMMED);
+$token = optional_param('t', '', PARAM_ALPHANUM);
 $needsinit = ($token === '');
 $session = null;
 
@@ -56,15 +56,15 @@ $stateerror = '';
 $isfinished = false;
 
 if (!$needsinit) {
-    $session = session_manager::get_session_by_raw_token($token);
-    if (!$session) {
-        $ipaddr = getremoteaddr();
-        $tokbucket = 'invtok_' . md5($ipaddr . ':' . substr($token, 0, 12));
-        $ipbucket = 'invipall_' . md5($ipaddr);
-        if (session_manager::is_rate_limited($tokbucket, 60) || session_manager::is_rate_limited($ipbucket, 300)) {
-            http_response_code(429);
-            $stateerror = get_string('error_rate_limited', 'quizaccess_triview');
-        } else {
+    $ipaddr = getremoteaddr();
+    $tokbucket = 'invtok_' . md5($ipaddr . ':' . substr($token, 0, 12));
+    $ipbucket = 'invipall_' . md5($ipaddr);
+    if (session_manager::is_rate_limited($tokbucket, 60) || session_manager::is_rate_limited($ipbucket, 300)) {
+        http_response_code(429);
+        $stateerror = get_string('error_rate_limited', 'quizaccess_triview');
+    } else {
+        $session = session_manager::get_session_by_raw_token($token);
+        if (!$session) {
             session_manager::consume_rate_limit($tokbucket, 60, 60);
             session_manager::consume_rate_limit($ipbucket, 300, 60);
         }
@@ -91,7 +91,7 @@ if (!$needsinit && $stateerror === '') {
 
         if ($session->status === session_manager::STATUS_FINISHED) {
             $isfinished = true;
-        } else if (empty($cfg->enabled) || session_manager::is_session_expired($session)) {
+        } else if (empty($cfg->enabled) || empty($cfg->reqsidecam) || session_manager::is_session_expired($session)) {
             $stateerror = get_string('mobile_error_expired', 'quizaccess_triview');
         }
     }

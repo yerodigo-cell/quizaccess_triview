@@ -98,7 +98,7 @@ class create_session extends external_api {
         bool $isfallbackmobile = false,
         bool $revokeexisting = false
     ): array {
-        global $CFG, $DB, $SESSION, $USER;
+        global $CFG, $DB, $USER;
 
         $params = self::validate_parameters(self::execute_parameters(), [
             'cmid' => $cmid,
@@ -118,10 +118,7 @@ class create_session extends external_api {
             throw new \required_capability_exception($context, 'mod/quiz:attempt', 'nopermissions', '');
         }
 
-        // Snapshot any cached tokens before closing the PHP session lock for concurrent requests.
-        $savedtokens = (!empty($SESSION->quizaccess_triview_tokens) && is_array($SESSION->quizaccess_triview_tokens))
-            ? $SESSION->quizaccess_triview_tokens
-            : [];
+        // Release PHP session lock early for concurrent exam and preflight requests.
         \core\session\manager::write_close();
 
         $cfg = session_manager::get_quiz_config((int) $cm->instance);
@@ -189,13 +186,6 @@ class create_session extends external_api {
 
         $session = $result['session'];
         $rawtoken = $result['rawtoken'];
-
-        if ($rawtoken === null && !empty($savedtokens[$session->id])) {
-            $candidate = (string) $savedtokens[$session->id];
-            if (session_manager::hash_token($candidate) === $session->tokenhash) {
-                $rawtoken = $candidate;
-            }
-        }
 
         $mobileurl = '';
         $qrsvg = '';

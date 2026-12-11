@@ -100,6 +100,29 @@ class get_session_status extends external_api {
             $lastheartbeat > 0 &&
             (($now - $lastheartbeat) <= session_manager::HEARTBEAT_TIMEOUT_SECONDS);
 
+        if (
+            !$expired &&
+            !$alive &&
+            !empty($cfg->reqsidecam) &&
+            !empty($session->attemptid) &&
+            $session->status === session_manager::STATUS_ACTIVE &&
+            $lastheartbeat > 0
+        ) {
+            $DB->update_record('quizaccess_triview_ses', (object) [
+                'id' => (int) $session->id,
+                'status' => session_manager::STATUS_PAUSED,
+                'timemodified' => $now,
+            ]);
+            $session->status = session_manager::STATUS_PAUSED;
+            session_manager::record_server_sidecam_event(
+                $session,
+                'heartbeat_lost',
+                get_string('incident_heartbeat_lost', 'quizaccess_triview'),
+                15,
+                $now
+            );
+        }
+
         return [
             'sessionid' => (int) $session->id,
             'status' => (string) $session->status,

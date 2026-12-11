@@ -25,13 +25,15 @@
 use mod_quiz\form\preflight_check_form;
 use mod_quiz\local\access_rule_base;
 use mod_quiz\quiz_settings;
-use quizaccess_triview\local\qr_generator;
 use quizaccess_triview\local\session_manager;
 
 /**
  * Quiz access rule enforcing multi-angle proctoring preflight, attempt monitoring, and reporting access.
  */
 class quizaccess_triview extends access_rule_base {
+    /** @var int Maximum enrolled student options pre-rendered inline before switching to AJAX user search. */
+    private const MAX_INLINE_USER_OPTIONS = 300;
+
     /** @var int|null Session ID validated during preflight form submission. */
     private ?int $validatedsessionid = null;
 
@@ -112,20 +114,68 @@ class quizaccess_triview extends access_rule_base {
         $canviewemail = has_capability('moodle/site:viewuseridentity', $context) &&
             in_array('email', \core_user\fields::get_identity_fields($context), true);
 
-        $useroptions = [];
-        $enrolled = get_enrolled_users(
-            $context,
-            'mod/quiz:attempt',
-            0,
-            'u.id, u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename, u.email',
-            'u.lastname ASC, u.firstname ASC'
-        );
-        foreach ($enrolled as $user) {
+        $course = $quizform->get_course();
+        $cm = $quizform->get_coursemodule();
+        $accessiblegroupids = session_manager::get_accessible_group_ids($course, $cm, $context);
+        $grouprestricted = ($accessiblegroupids !== null);
+
+        $userfields = 'u.id, u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, ' .
+            'u.middlename, u.alternatename, u.email';
+        $formatoption = static function (\stdClass $user) use ($canviewemail): string {
             $label = fullname($user);
             if ($canviewemail && !empty($user->email)) {
                 $label .= ' (' . $user->email . ')';
             }
-            $useroptions[(int) $user->id] = $label;
+            return $label;
+        };
+
+        $useroptions = [];
+        $useajaxselector = false;
+
+        if ($grouprestricted) {
+            if (!empty($accessiblegroupids)) {
+                foreach ($accessiblegroupids as $gid) {
+                    $remaining = self::MAX_INLINE_USER_OPTIONS - count($useroptions);
+                    if ($remaining <= 0) {
+                        break;
+                    }
+                    $groupusers = get_enrolled_users(
+                        $context,
+                        'mod/quiz:attempt',
+                        (int) $gid,
+                        $userfields,
+                        'u.lastname ASC, u.firstname ASC',
+                        0,
+                        $remaining,
+                        true
+                    );
+                    foreach ($groupusers as $user) {
+                        $uid = (int) $user->id;
+                        if (!isset($useroptions[$uid])) {
+                            $useroptions[$uid] = $formatoption($user);
+                        }
+                    }
+                }
+            }
+        } else {
+            $enrolledcount = count_enrolled_users($context, 'mod/quiz:attempt', 0, true);
+            if ($enrolledcount > self::MAX_INLINE_USER_OPTIONS) {
+                $useajaxselector = true;
+            } else if ($enrolledcount > 0) {
+                $enrolled = get_enrolled_users(
+                    $context,
+                    'mod/quiz:attempt',
+                    0,
+                    $userfields,
+                    'u.lastname ASC, u.firstname ASC',
+                    0,
+                    self::MAX_INLINE_USER_OPTIONS,
+                    true
+                );
+                foreach ($enrolled as $user) {
+                    $useroptions[(int) $user->id] = $formatoption($user);
+                }
+            }
         }
 
         $instance = $quizform->get_instance();
@@ -133,21 +183,32 @@ class quizaccess_triview extends access_rule_base {
             $existingcfg = $DB->get_record('quizaccess_triview_cfg', ['quizid' => (int) $instance], 'mobileusers');
             if ($existingcfg && !empty($existingcfg->mobileusers)) {
                 $savedids = session_manager::parse_mobile_user_ids($existingcfg->mobileusers);
-                $missingids = array_diff($savedids, array_keys($useroptions));
-                if (!empty($missingids)) {
-                    $extrausers = $DB->get_records_list(
-                        'user',
-                        'id',
-                        $missingids,
-                        'lastname ASC, firstname ASC',
-                        'id, firstname, lastname, firstnamephonetic, lastnamephonetic, middlename, alternatename, email'
+                $missingids = array_values(array_diff($savedids, array_keys($useroptions)));
+                if (!empty($missingids) && (!$grouprestricted || !empty($accessiblegroupids))) {
+                    [$insql, $inparams] = $DB->get_in_or_equal($missingids, SQL_PARAMS_NAMED, 'musr');
+                    $extrawhere = "u.deleted = 0 AND u.id {$insql}";
+                    if ($grouprestricted) {
+                        [$grpsql, $grpparams] = session_manager::get_accessible_group_filter_sql(
+                            $course,
+                            $cm,
+                            $context,
+                            'u.id',
+                            'musrgrp'
+                        );
+                        if ($grpsql !== '') {
+                            $extrawhere .= " AND {$grpsql}";
+                            $inparams += $grpparams;
+                        }
+                    }
+                    $extrausers = $DB->get_records_sql(
+                        "SELECT {$userfields}
+                           FROM {user} u
+                          WHERE {$extrawhere}
+                       ORDER BY u.lastname ASC, u.firstname ASC",
+                        $inparams
                     );
                     foreach ($extrausers as $user) {
-                        $label = fullname($user);
-                        if ($canviewemail && !empty($user->email)) {
-                            $label .= ' (' . $user->email . ')';
-                        }
-                        $useroptions[(int) $user->id] = $label;
+                        $useroptions[(int) $user->id] = $formatoption($user);
                     }
                 }
             }
@@ -157,6 +218,9 @@ class quizaccess_triview extends access_rule_base {
             'multiple' => true,
             'noselectionstring' => get_string('mobileusers_placeholder', 'quizaccess_triview'),
         ];
+        if ($useajaxselector) {
+            $autocompleteattrs['ajax'] = 'core_user/form_user_selector';
+        }
         $mform->addElement(
             'autocomplete',
             'triview_mobileusers',
@@ -303,16 +367,20 @@ class quizaccess_triview extends access_rule_base {
             return;
         }
 
+        $cm = null;
+        $context = null;
         $cmid = !empty($quiz->coursemodule) ? (int) $quiz->coursemodule : 0;
-        if ($cmid <= 0 && !empty($quiz->id)) {
+        if ($cmid > 0) {
+            $cm = get_coursemodule_from_id('quiz', $cmid, 0, false, IGNORE_MISSING);
+        } else if (!empty($quiz->id)) {
             $cm = get_coursemodule_from_instance('quiz', (int) $quiz->id, 0, false, IGNORE_MISSING);
             $cmid = $cm ? (int) $cm->id : 0;
         }
-        if ($cmid > 0 && isloggedin() && !isguestuser()) {
+        if ($cmid > 0) {
             $context = \context_module::instance($cmid, IGNORE_MISSING);
-            if ($context && !has_capability('quizaccess/triview:manage', $context)) {
-                return;
-            }
+        }
+        if ($context && isloggedin() && !isguestuser() && !has_capability('quizaccess/triview:manage', $context)) {
+            return;
         }
 
         $now = time();
@@ -329,7 +397,35 @@ class quizaccess_triview extends access_rule_base {
         }
         if ($mobilefallback === 1) {
             $cleanusers = session_manager::parse_mobile_user_ids($quiz->triview_mobileusers ?? []);
-            $mobileusers = json_encode($cleanusers);
+            if (!empty($cleanusers)) {
+                [$uinsql, $uinparams] = $DB->get_in_or_equal($cleanusers, SQL_PARAMS_NAMED, 'svusr');
+                $cleanusers = array_map('intval', $DB->get_fieldset_select(
+                    'user',
+                    'id',
+                    "deleted = 0 AND id {$uinsql}",
+                    $uinparams
+                ));
+            }
+            if ($context && $cm && isloggedin() && !isguestuser()) {
+                $course = get_course((int) $cm->course);
+                $accessiblegids = session_manager::get_accessible_group_ids($course, $cm, $context);
+                if ($accessiblegids !== null) {
+                    $cleanusers = array_values(array_filter(
+                        $cleanusers,
+                        static fn(int $uid): bool => session_manager::can_viewer_access_user($course, $cm, $context, $uid)
+                    ));
+                    if ($existing && !empty($existing->mobileusers)) {
+                        $prevusers = session_manager::parse_mobile_user_ids($existing->mobileusers);
+                        foreach ($prevusers as $prevuid) {
+                            if (!session_manager::can_viewer_access_user($course, $cm, $context, $prevuid)) {
+                                $cleanusers[] = $prevuid;
+                            }
+                        }
+                        $cleanusers = array_values(array_unique($cleanusers));
+                    }
+                }
+            }
+            $mobileusers = empty($cleanusers) ? null : json_encode($cleanusers);
         } else {
             $mobileusers = null;
         }
@@ -489,21 +585,18 @@ class quizaccess_triview extends access_rule_base {
         $context = $this->quizobj->get_context();
         if (has_capability('quizaccess/triview:viewreport', $context)) {
             $quizid = (int) $this->quiz->id;
-            $alloweduserids = session_manager::get_accessible_group_user_ids(
+            [$grpsql, $groupparams] = session_manager::get_accessible_group_filter_sql(
                 $this->quizobj->get_course(),
                 $this->quizobj->get_cm(),
-                $context
+                $context,
+                's.userid',
+                'descgrp'
             );
-            if ($alloweduserids === []) {
+            if ($grpsql === '1 = 0') {
                 $sessionscount = 0;
                 $incidentscount = 0;
             } else {
-                $groupwhere = '';
-                $groupparams = [];
-                if ($alloweduserids !== null) {
-                    [$grpsql, $groupparams] = $DB->get_in_or_equal($alloweduserids, SQL_PARAMS_NAMED, 'descgrp');
-                    $groupwhere = " AND s.userid {$grpsql}";
-                }
+                $groupwhere = ($grpsql !== '') ? " AND {$grpsql}" : '';
                 [$nonorphansql, $nonorphanparams] = session_manager::non_orphan_session_sql('s', 'descstpre');
                 $sessionscount = (int) $DB->count_records_sql(
                     "SELECT COUNT(s.id)
@@ -589,7 +682,7 @@ class quizaccess_triview extends access_rule_base {
         MoodleQuickForm $mform,
         $attemptid
     ) {
-        global $OUTPUT, $PAGE, $SESSION, $USER;
+        global $OUTPUT, $PAGE, $USER;
 
         $quizid = (int) $this->quiz->id;
         $userid = (int) $USER->id;
@@ -610,7 +703,6 @@ class quizaccess_triview extends access_rule_base {
         // During a POST validation cycle, never rotate the session token that the student already paired.
         $submittedsessionid = optional_param('triview_sessionid', 0, PARAM_INT);
         $session = null;
-        $rawtoken = null;
 
         if ($submittedsessionid > 0) {
             $candidate = session_manager::get_session_by_id($submittedsessionid);
@@ -623,21 +715,10 @@ class quizaccess_triview extends access_rule_base {
             $session = session_manager::find_reusable_session($quizid, $userid, $attemptidint);
         }
 
-        if ($session && !empty($SESSION->quizaccess_triview_tokens[$session->id])) {
-            $cached = (string) $SESSION->quizaccess_triview_tokens[$session->id];
-            if (session_manager::hash_token($cached) === $session->tokenhash) {
-                $rawtoken = $cached;
-            }
-        }
-
         // Do not pre-create a DB session during form rendering (e.g. quiz view.php load);
         // preflight.js calls quizaccess_triview_create_session once the student opens the preflight form.
         $qrsvg = '';
         $mobileurl = '';
-        if ($reqsidecam && $rawtoken !== null) {
-            $mobileurl = session_manager::build_mobile_url($rawtoken);
-            $qrsvg = qr_generator::generate_svg($mobileurl);
-        }
 
         $sessionid = $session ? (int) $session->id : 0;
         $consentaccepted = $session && (int) $session->consenttime > 0;
@@ -809,6 +890,10 @@ class quizaccess_triview extends access_rule_base {
                     $SESSION->quizaccess_triview_checked = [];
                 }
                 $SESSION->quizaccess_triview_checked[$attemptid] = (int) $session->id;
+                if (!isset($SESSION->quizaccess_triview_activated) || !is_array($SESSION->quizaccess_triview_activated)) {
+                    $SESSION->quizaccess_triview_activated = [];
+                }
+                $SESSION->quizaccess_triview_activated[$attemptid] = time();
             }
             unset($SESSION->quizaccess_triview_pending[$this->quiz->id]);
         } else if ((int) $sessionid > 0) {
@@ -856,10 +941,6 @@ class quizaccess_triview extends access_rule_base {
                 $SESSION->quizaccess_triview_pending[$this->quiz->id] = (int) $candidate->id;
                 $session = $candidate;
             }
-        }
-
-        if ((int) $sessionid > 0 && isset($SESSION->quizaccess_triview_tokens[(int) $sessionid])) {
-            unset($SESSION->quizaccess_triview_tokens[(int) $sessionid]);
         }
     }
 
@@ -961,6 +1042,12 @@ class quizaccess_triview extends access_rule_base {
             $SESSION->quizaccess_triview_checked = [];
         }
         $SESSION->quizaccess_triview_checked[$attemptid] = (int) $session->id;
+        if ($frompreflight) {
+            if (!isset($SESSION->quizaccess_triview_activated) || !is_array($SESSION->quizaccess_triview_activated)) {
+                $SESSION->quizaccess_triview_activated = [];
+            }
+            $SESSION->quizaccess_triview_activated[$attemptid] = $now;
+        }
         unset($SESSION->quizaccess_triview_pending[$this->quiz->id]);
         unset($SESSION->triview_passed[$this->quiz->id]);
 
@@ -1115,6 +1202,7 @@ class quizaccess_triview extends access_rule_base {
 
         unset($SESSION->triview_passed[$this->quiz->id]);
         unset($SESSION->quizaccess_triview_checked);
+        unset($SESSION->quizaccess_triview_activated);
         unset($SESSION->quizaccess_triview_pending[$this->quiz->id]);
         session_manager::finish_user_sessions((int) $this->quiz->id, (int) $USER->id);
     }

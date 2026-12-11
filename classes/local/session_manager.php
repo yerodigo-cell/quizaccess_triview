@@ -76,20 +76,29 @@ class session_manager {
     /** @var array<int, \stdClass> Per-request cache of quiz TriView configuration records. */
     private static array $quizconfigcache = [];
 
-    /** @var int Maximum allowed size in bytes for a single WebP snapshot (512 KiB). */
-    public const MAX_IMAGE_BYTES = 524288;
+    /** @var int Maximum allowed size in bytes for a single WebP/JPEG snapshot (200 KiB). */
+    public const MAX_IMAGE_BYTES = 204800;
 
     /** @var int Maximum allowed size in bytes for an event-triggered audio clip (500 KB). */
     public const MAX_AUDIO_BYTES = 512000;
 
+    /** @var int Maximum cumulative stored file bytes permitted per proctoring session (100 MiB). */
+    public const MAX_SESSION_STORAGE_BYTES = 104857600;
+
     /** @var int Maximum total capture/telemetry rows permitted per proctoring session. */
-    public const MAX_CAPTURES_PER_SESSION = 4000;
+    public const MAX_CAPTURES_PER_SESSION = 2500;
 
     /** @var int Maximum capture rows permitted while a session is still in preflight status. */
-    public const MAX_PREFLIGHT_CAPTURES_PER_SESSION = 10;
+    public const MAX_PREFLIGHT_CAPTURES_PER_SESSION = 6;
 
     /** @var int Maximum telemetry incident/recovery rows permitted per session. */
     public const MAX_INCIDENTS_PER_SESSION = 500;
+
+    /** @var int Maximum incident-flagged image captures permitted per session. */
+    public const MAX_INCIDENT_CAPTURES_PER_SESSION = 200;
+
+    /** @var int Maximum incident-flagged image captures permitted per 60-second window per session. */
+    public const MAX_INCIDENT_CAPTURES_PER_MINUTE = 15;
 
     /** @var int Maximum audio clip captures permitted per session. */
     public const MAX_AUDIO_CLIPS_PER_SESSION = 120;
@@ -101,7 +110,7 @@ class session_manager {
     public const AUDIO_MIN_INTERVAL_SECONDS = 15;
 
     /** @var int Minimum server-side interval in seconds between incident image captures per angle. */
-    public const INCIDENT_CAPTURE_MIN_INTERVAL_SECONDS = 2;
+    public const INCIDENT_CAPTURE_MIN_INTERVAL_SECONDS = 3;
 
     /** @var array<string, array{sources: string[], incident: bool}> Whitelist of telemetry event types and allowed sources. */
     public const ALLOWED_INCIDENT_EVENTS = [
@@ -110,6 +119,7 @@ class session_manager {
         'wrong_surface' => ['sources' => ['screen'], 'incident' => true],
         'mobile_fallback_active' => ['sources' => ['screen'], 'incident' => false],
         'heartbeat_lost' => ['sources' => ['sidecam'], 'incident' => true],
+        'mobile_disconnected' => ['sources' => ['sidecam'], 'incident' => true],
         'audio_stopped' => ['sources' => ['audio'], 'incident' => true],
         'focus_lost' => ['sources' => ['focus'], 'incident' => true],
         'focus_restored' => ['sources' => ['focus'], 'incident' => false],
@@ -199,6 +209,51 @@ class session_manager {
         }
 
         return array_values($clean);
+    }
+
+    /**
+     * Checks whether a given monitoring channel is enabled in the quiz configuration (and permitted for the session).
+     *
+     * @param \stdClass $cfg TriView quiz configuration object.
+     * @param string $sourcetype Channel identifier (webcam, sidecam, screen, audio, focus, clipboard, translate).
+     * @param \stdClass|null $session Optional session record to check mobile fallback exemption for screen captures.
+     * @param bool $allowfallbackevent Whether screen telemetry for mobile_fallback_active is allowed on fallback sessions.
+     * @return bool True if the channel is active for this quiz/session.
+     */
+    public static function is_channel_enabled(
+        \stdClass $cfg,
+        string $sourcetype,
+        ?\stdClass $session = null,
+        bool $allowfallbackevent = false
+    ): bool {
+        if (empty($cfg->enabled)) {
+            return false;
+        }
+
+        switch ($sourcetype) {
+            case 'webcam':
+                return !empty($cfg->reqwebcam);
+            case 'sidecam':
+                return !empty($cfg->reqsidecam);
+            case 'screen':
+                if (empty($cfg->reqscreen)) {
+                    return false;
+                }
+                if (!$allowfallbackevent && $session !== null && !empty($session->isfallbackmobile)) {
+                    return false;
+                }
+                return true;
+            case 'audio':
+                return !empty($cfg->reqaudio);
+            case 'focus':
+                return !empty($cfg->reqfocus);
+            case 'clipboard':
+                return !empty($cfg->reqclipboard);
+            case 'translate':
+                return !empty($cfg->reqnotranslate);
+            default:
+                return false;
+        }
     }
 
     /**
@@ -1416,6 +1471,118 @@ class session_manager {
     }
 
     /**
+     * Resolves group IDs accessible to a viewer under Moodle SEPARATEGROUPS rules.
+     *
+     * Returns null when no group restriction applies (non-separate mode or user has accessallgroups).
+     *
+     * @param \stdClass $course Course record.
+     * @param \stdClass|\cm_info|null $cm Course module record/cm_info, or null when creating a new module.
+     * @param \context $context Module or course context.
+     * @param int $viewerid Viewer user ID (defaults to current $USER).
+     * @return int[]|null Null when unrestricted, or array of permitted group IDs.
+     */
+    public static function get_accessible_group_ids(
+        \stdClass $course,
+        $cm,
+        \context $context,
+        int $viewerid = 0
+    ): ?array {
+        global $USER;
+
+        $uid = $viewerid > 0 ? $viewerid : (int) $USER->id;
+        $groupmode = !empty($cm)
+            ? groups_get_activity_groupmode($cm, $course)
+            : groups_get_course_groupmode($course);
+        if ($groupmode !== SEPARATEGROUPS) {
+            return null;
+        }
+        if (has_capability('moodle/site:accessallgroups', $context, $uid)) {
+            return null;
+        }
+
+        $groupingid = (!empty($cm) && !empty($cm->groupingid)) ? (int) $cm->groupingid : 0;
+        $groups = groups_get_all_groups((int) $course->id, $uid, $groupingid, 'g.id');
+        if (empty($groups)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_map('intval', array_keys($groups))));
+    }
+
+    /**
+     * Builds an EXISTS subquery predicate restricting a user ID column to the viewer's SEPARATEGROUPS memberships.
+     *
+     * Avoids expanding potentially thousands of student user IDs into an IN (...) clause that could exceed
+     * Oracle (1,000) or SQL Server (2,100) bound parameter limits.
+     *
+     * @param \stdClass $course Course record.
+     * @param \stdClass|\cm_info|null $cm Course module record/cm_info, or null when creating a new module.
+     * @param \context $context Module or course context.
+     * @param string $useridcolumn Qualified SQL column reference (e.g. 's.userid' or 'u.id').
+     * @param string $prefix Named parameter prefix.
+     * @param int $viewerid Viewer user ID (defaults to current $USER).
+     * @return array{0: string, 1: array<string, mixed>} SQL predicate (empty string if unrestricted) and parameters.
+     */
+    public static function get_accessible_group_filter_sql(
+        \stdClass $course,
+        $cm,
+        \context $context,
+        string $useridcolumn,
+        string $prefix = 'accgrp',
+        int $viewerid = 0
+    ): array {
+        global $DB, $USER;
+
+        if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*$/', $useridcolumn)) {
+            throw new \coding_exception('Invalid SQL column reference for group filter: ' . $useridcolumn);
+        }
+
+        $groupids = self::get_accessible_group_ids($course, $cm, $context, $viewerid);
+        if ($groupids === null) {
+            return ['', []];
+        }
+        if (empty($groupids)) {
+            return ['1 = 0', []];
+        }
+
+        if (count($groupids) <= 500) {
+            [$insql, $inparams] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, $prefix);
+            $sql = "EXISTS (
+                        SELECT 1
+                          FROM {groups_members} gm
+                         WHERE gm.userid = {$useridcolumn}
+                           AND gm.groupid {$insql}
+                    )";
+            return [$sql, $inparams];
+        }
+
+        $uid = $viewerid > 0 ? $viewerid : (int) $USER->id;
+        $groupingid = (!empty($cm) && !empty($cm->groupingid)) ? (int) $cm->groupingid : 0;
+        $pviewer = $prefix . '_vuid';
+        $pcourse = $prefix . '_cid';
+        $params = [
+            $pviewer => $uid,
+            $pcourse => (int) $course->id,
+        ];
+        $groupingjoin = '';
+        if ($groupingid > 0) {
+            $pgrouping = $prefix . '_gid';
+            $groupingjoin = "JOIN {groupings_groups} gg ON gg.groupid = g.id AND gg.groupingid = :{$pgrouping}";
+            $params[$pgrouping] = $groupingid;
+        }
+        $sql = "EXISTS (
+                    SELECT 1
+                      FROM {groups_members} gm
+                      JOIN {groups} g ON g.id = gm.groupid AND g.courseid = :{$pcourse}
+                      JOIN {groups_members} gmv ON gmv.groupid = g.id AND gmv.userid = :{$pviewer}
+                      {$groupingjoin}
+                     WHERE gm.userid = {$useridcolumn}
+                )";
+
+        return [$sql, $params];
+    }
+
+    /**
      * Resolves student user IDs accessible to a viewer under Moodle SEPARATEGROUPS rules.
      *
      * Returns null when no group restriction applies (non-separate mode or user has accessallgroups).
@@ -1432,23 +1599,16 @@ class session_manager {
         \context_module $context,
         int $viewerid = 0
     ): ?array {
-        global $DB, $USER;
+        global $DB;
 
-        $uid = $viewerid > 0 ? $viewerid : (int) $USER->id;
-        if (groups_get_activity_groupmode($cm, $course) !== SEPARATEGROUPS) {
+        $groupids = self::get_accessible_group_ids($course, $cm, $context, $viewerid);
+        if ($groupids === null) {
             return null;
         }
-        if (has_capability('moodle/site:accessallgroups', $context, $uid)) {
-            return null;
-        }
-
-        $groupingid = !empty($cm->groupingid) ? (int) $cm->groupingid : 0;
-        $groups = groups_get_all_groups((int) $course->id, $uid, $groupingid, 'g.id');
-        if (empty($groups)) {
+        if (empty($groupids)) {
             return [];
         }
 
-        $groupids = array_map('intval', array_keys($groups));
         [$insql, $inparams] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'accgrp');
         $userids = $DB->get_fieldset_sql(
             "SELECT DISTINCT gm.userid
@@ -1477,16 +1637,43 @@ class session_manager {
         int $targetuserid,
         int $viewerid = 0
     ): bool {
+        global $DB;
+
         if ($targetuserid <= 0) {
             return false;
         }
 
-        $allowed = self::get_accessible_group_user_ids($course, $cm, $context, $viewerid);
-        if ($allowed === null) {
+        $groupids = self::get_accessible_group_ids($course, $cm, $context, $viewerid);
+        if ($groupids === null) {
             return true;
         }
+        if (empty($groupids)) {
+            return false;
+        }
 
-        return in_array($targetuserid, $allowed, true);
+        if (count($groupids) <= 500) {
+            [$insql, $inparams] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'chkgrp');
+            $inparams['targetuid'] = $targetuserid;
+            return $DB->record_exists_select(
+                'groups_members',
+                "userid = :targetuid AND groupid {$insql}",
+                $inparams
+            );
+        }
+
+        [$existsql, $existparams] = self::get_accessible_group_filter_sql(
+            $course,
+            $cm,
+            $context,
+            'u.id',
+            'chkgrp',
+            $viewerid
+        );
+        $existparams['targetuid'] = $targetuserid;
+        return $DB->record_exists_sql(
+            "SELECT 1 FROM {user} u WHERE u.id = :targetuid AND {$existsql}",
+            $existparams
+        );
     }
 
     /**
@@ -1550,13 +1737,14 @@ class session_manager {
     }
 
     /**
-     * Enforces per-session capture quotas and per-source upload rate limits.
+     * Enforces per-session capture quotas, cumulative storage byte caps, and per-source upload rate limits.
      *
      * @param \stdClass $session Session record.
      * @param \stdClass $cfg Quiz TriView configuration.
      * @param string $sourcetype Source type (webcam, sidecam, screen, audio, focus).
      * @param bool $isincident Whether the capture is triggered by an incident.
      * @param bool $ispairtest Whether the capture is an initial/reconnection pairing test.
+     * @param int $incomingbytes Optional decoded binary size in bytes to validate against MAX_SESSION_STORAGE_BYTES.
      * @return string|null Error key ('rate_limited' or 'quota_exceeded') or null if allowed.
      */
     public static function check_capture_rate_and_quota(
@@ -1564,29 +1752,38 @@ class session_manager {
         \stdClass $cfg,
         string $sourcetype,
         bool $isincident = false,
-        bool $ispairtest = false
+        bool $ispairtest = false,
+        int $incomingbytes = 0
     ): ?string {
         global $DB;
 
         $sessionid = (int) $session->id;
         $now = time();
         $paircutoff = $now - 60;
-        $notecmp = $DB->sql_compare_text('notes', 32);
+        $inccutoff = $now - 60;
+        $notecmp = $DB->sql_compare_text('c.notes', 32);
         $stats = $DB->get_record_sql(
-            "SELECT COUNT(id) AS totalcaps,
-                    COALESCE(SUM(CASE WHEN sourcetype = 'audio' THEN 1 ELSE 0 END), 0) AS audiocaps,
-                    COALESCE(MAX(CASE WHEN sourcetype = 'audio' THEN timecreated ELSE 0 END), 0) AS lastaudio,
-                    COALESCE(SUM(CASE WHEN sourcetype = 'sidecam' AND {$notecmp} = :pairnote
-                        AND timecreated > :paircutoff THEN 1 ELSE 0 END), 0) AS recentpairs,
-                    COALESCE(MAX(CASE WHEN sourcetype = :stinc AND incidentflag = 1
-                        THEN timecreated ELSE 0 END), 0) AS lastinc,
-                    COALESCE(MAX(CASE WHEN sourcetype = :strut AND incidentflag = 0
-                        AND (notes IS NULL OR {$notecmp} <> :rutpairnote) THEN timecreated ELSE 0 END), 0) AS lastrut
-               FROM {quizaccess_triview_cap}
-              WHERE sessionid = :sessionid",
+            "SELECT COUNT(c.id) AS totalcaps,
+                    COALESCE(SUM(f.filesize), 0) AS totalbytes,
+                    COALESCE(SUM(CASE WHEN c.sourcetype = 'audio' THEN 1 ELSE 0 END), 0) AS audiocaps,
+                    COALESCE(MAX(CASE WHEN c.sourcetype = 'audio' THEN c.timecreated ELSE 0 END), 0) AS lastaudio,
+                    COALESCE(SUM(CASE WHEN c.sourcetype = 'sidecam' AND {$notecmp} = :pairnote
+                        AND c.timecreated > :paircutoff THEN 1 ELSE 0 END), 0) AS recentpairs,
+                    COALESCE(SUM(CASE WHEN c.fileid IS NOT NULL AND c.sourcetype <> 'audio' AND c.incidentflag = 1
+                        THEN 1 ELSE 0 END), 0) AS totalinccaps,
+                    COALESCE(SUM(CASE WHEN c.fileid IS NOT NULL AND c.sourcetype <> 'audio' AND c.incidentflag = 1
+                        AND c.timecreated > :inccutoff THEN 1 ELSE 0 END), 0) AS recentinccaps,
+                    COALESCE(MAX(CASE WHEN c.sourcetype = :stinc AND c.incidentflag = 1
+                        THEN c.timecreated ELSE 0 END), 0) AS lastinc,
+                    COALESCE(MAX(CASE WHEN c.sourcetype = :strut AND c.incidentflag = 0
+                        AND (c.notes IS NULL OR {$notecmp} <> :rutpairnote) THEN c.timecreated ELSE 0 END), 0) AS lastrut
+               FROM {quizaccess_triview_cap} c
+          LEFT JOIN {files} f ON f.id = c.fileid
+              WHERE c.sessionid = :sessionid",
             [
                 'pairnote' => 'pair_test',
                 'paircutoff' => $paircutoff,
+                'inccutoff' => $inccutoff,
                 'stinc' => $sourcetype,
                 'strut' => $sourcetype,
                 'rutpairnote' => 'pair_test',
@@ -1596,6 +1793,14 @@ class session_manager {
 
         $totalcaps = $stats ? (int) $stats->totalcaps : 0;
         if ($totalcaps >= self::MAX_CAPTURES_PER_SESSION) {
+            return 'quota_exceeded';
+        }
+
+        $totalbytes = $stats ? (int) $stats->totalbytes : 0;
+        if (
+            $totalbytes >= self::MAX_SESSION_STORAGE_BYTES ||
+            ($incomingbytes > 0 && ($totalbytes + $incomingbytes) > self::MAX_SESSION_STORAGE_BYTES)
+        ) {
             return 'quota_exceeded';
         }
 
@@ -1623,6 +1828,14 @@ class session_manager {
         }
 
         if ($isincident) {
+            $totalinccaps = $stats ? (int) $stats->totalinccaps : 0;
+            if ($totalinccaps >= self::MAX_INCIDENT_CAPTURES_PER_SESSION) {
+                return 'quota_exceeded';
+            }
+            $recentinccaps = $stats ? (int) $stats->recentinccaps : 0;
+            if ($recentinccaps >= self::MAX_INCIDENT_CAPTURES_PER_MINUTE) {
+                return 'rate_limited';
+            }
             $lastinc = $stats ? (int) $stats->lastinc : 0;
             if ($lastinc > 0 && ($now - $lastinc) < self::INCIDENT_CAPTURE_MIN_INTERVAL_SECONDS) {
                 return 'rate_limited';
@@ -1648,45 +1861,103 @@ class session_manager {
     }
 
     /**
-     * Checks whether a given attempt has an existing active/paused consenting session for an in-progress attempt.
+     * Checks whether a given attempt has an existing active consenting session with fresh telemetry/captures.
      *
      * @param int $quizid Quiz ID.
      * @param int $userid User ID.
      * @param int $attemptid Attempt ID.
-     * @return bool True if an open consenting session is bound to the active attempt.
+     * @return bool True if an active consenting session with fresh monitoring signals is bound to the attempt.
      */
     public static function has_active_session_for_attempt(int $quizid, int $userid, int $attemptid): bool {
-        global $DB;
+        global $DB, $SESSION;
 
         if ($attemptid <= 0) {
             return false;
         }
 
-        return $DB->record_exists_sql(
-            "SELECT 1
+        $now = time();
+        $records = $DB->get_records_sql(
+            "SELECT s.*, qa.timestart AS attempttimestart
                FROM {quizaccess_triview_ses} s
                JOIN {quiz_attempts} qa ON qa.id = s.attemptid
               WHERE s.quizid = :quizid
                 AND s.userid = :userid
                 AND s.attemptid = :attemptid
-                AND s.status IN (:stact, :stpause)
+                AND s.status = :stact
                 AND s.consenttime > 0
                 AND s.tokenexpires > :now
                 AND qa.quiz = :qaquiz
                 AND qa.userid = :qauserid
-                AND qa.state = :stinprogress",
+                AND qa.state = :stinprogress
+           ORDER BY s.timemodified DESC, s.id DESC",
             [
                 'quizid' => $quizid,
                 'userid' => $userid,
                 'attemptid' => $attemptid,
                 'stact' => self::STATUS_ACTIVE,
-                'stpause' => self::STATUS_PAUSED,
-                'now' => time(),
+                'now' => $now,
                 'qaquiz' => $quizid,
                 'qauserid' => $userid,
                 'stinprogress' => 'inprogress',
-            ]
+            ],
+            0,
+            1
         );
+        if (empty($records)) {
+            return false;
+        }
+
+        $session = reset($records);
+        $cfg = self::get_quiz_config($quizid);
+        if (empty($cfg->enabled)) {
+            return true;
+        }
+
+        if (!empty($cfg->reqsidecam)) {
+            $hbtolerance = max(self::HEARTBEAT_TIMEOUT_SECONDS * 2, 60);
+            if (
+                (int) $session->mobilepaired !== 1 ||
+                (int) $session->lastheartbeat <= 0 ||
+                ($now - (int) $session->lastheartbeat) > $hbtolerance
+            ) {
+                return false;
+            }
+        } else if (((int) ($session->pcactiveuntil ?? 0)) <= ($now - self::PC_HEARTBEAT_TIMEOUT_SECONDS)) {
+            return false;
+        }
+
+        $interval = max(10, (int) ($cfg->shotinterval ?? 30));
+        $maxcapturegap = max(180, 4 * $interval);
+        $activatedat = (!empty($SESSION->quizaccess_triview_activated[$attemptid]))
+            ? (int) $SESSION->quizaccess_triview_activated[$attemptid]
+            : 0;
+        $windowstart = max((int) ($session->attempttimestart ?? 0), (int) $session->timecreated, $activatedat);
+
+        if (($now - $windowstart) > $maxcapturegap) {
+            $capturecutoff = $now - $maxcapturegap;
+            if (!empty($cfg->reqwebcam)) {
+                $freshwebcam = $DB->record_exists_select(
+                    'quizaccess_triview_cap',
+                    'sessionid = :sid AND sourcetype = :st AND fileid IS NOT NULL AND timecreated >= :cutoff',
+                    ['sid' => (int) $session->id, 'st' => 'webcam', 'cutoff' => $capturecutoff]
+                );
+                if (!$freshwebcam) {
+                    return false;
+                }
+            }
+            if (!empty($cfg->reqscreen) && empty($session->isfallbackmobile)) {
+                $freshscreen = $DB->record_exists_select(
+                    'quizaccess_triview_cap',
+                    'sessionid = :sid AND sourcetype = :st AND fileid IS NOT NULL AND timecreated >= :cutoff',
+                    ['sid' => (int) $session->id, 'st' => 'screen', 'cutoff' => $capturecutoff]
+                );
+                if (!$freshscreen) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -1788,6 +2059,117 @@ class session_manager {
             return null;
         }
         return $decoded;
+    }
+
+    /**
+     * Checks whether the mobile sidecam channel currently has an unresolved incident on the session.
+     *
+     * @param int $sessionid Session ID.
+     * @return bool True if the latest sidecam telemetry row is an open incident.
+     */
+    public static function has_open_sidecam_incident(int $sessionid): bool {
+        global $DB;
+
+        if ($sessionid <= 0) {
+            return false;
+        }
+
+        $records = $DB->get_records_sql(
+            "SELECT id, incidentflag
+               FROM {quizaccess_triview_cap}
+              WHERE sessionid = :sessionid
+                AND sourcetype = :sourcetype
+                AND fileid IS NULL
+           ORDER BY id DESC",
+            ['sessionid' => $sessionid, 'sourcetype' => 'sidecam'],
+            0,
+            1
+        );
+        if (empty($records)) {
+            return false;
+        }
+
+        $latest = reset($records);
+        return ((int) $latest->incidentflag === 1);
+    }
+
+    /**
+     * Persists a server-detected sidecam disconnection, heartbeat timeout, or restoration telemetry row safely.
+     *
+     * Ensures mobile disconnections and heartbeat blackouts during active attempts leave an immutable server-side audit
+     * trail even when the student's desktop browser blocks client-side quizaccess_triview_log_incident requests.
+     *
+     * @param \stdClass $session Session record.
+     * @param string $eventtype One of 'mobile_disconnected', 'heartbeat_lost', or 'source_restored'.
+     * @param string $notes Optional localized or diagnostic description.
+     * @param int $cooldownsecs Minimum interval in seconds between server-generated events of this type.
+     * @param int|null $timestamp Optional event Unix timestamp (defaults to current time).
+     * @return bool True if a telemetry record was inserted.
+     */
+    public static function record_server_sidecam_event(
+        \stdClass $session,
+        string $eventtype,
+        string $notes = '',
+        int $cooldownsecs = 15,
+        ?int $timestamp = null
+    ): bool {
+        global $DB;
+
+        if (
+            empty($session->id) ||
+            empty($session->attemptid) ||
+            !in_array($eventtype, ['mobile_disconnected', 'heartbeat_lost', 'source_restored'], true)
+        ) {
+            return false;
+        }
+
+        $sessionid = (int) $session->id;
+        $hasopen = self::has_open_sidecam_incident($sessionid);
+        if ($eventtype === 'source_restored') {
+            if (!$hasopen) {
+                return false;
+            }
+        } else if ($hasopen) {
+            return false;
+        }
+
+        if (
+            $cooldownsecs > 0 &&
+            !self::consume_rate_limit('srvside_' . $eventtype . '_' . $sessionid, 1, $cooldownsecs)
+        ) {
+            return false;
+        }
+
+        $incidentcount = (int) $DB->count_records_select(
+            'quizaccess_triview_cap',
+            'sessionid = :sessionid AND fileid IS NULL',
+            ['sessionid' => $sessionid]
+        );
+        if ($incidentcount >= self::MAX_INCIDENTS_PER_SESSION) {
+            return false;
+        }
+
+        $now = $timestamp ?? time();
+        $isincident = !empty(self::ALLOWED_INCIDENT_EVENTS[$eventtype]['incident']);
+        $rawnotes = trim($notes);
+        $cleannotes = trim($eventtype . ($rawnotes !== '' ? ': ' . $rawnotes : ''));
+        if (\core_text::strlen($cleannotes) > self::MAX_NOTES_LENGTH) {
+            $cleannotes = \core_text::substr($cleannotes, 0, self::MAX_NOTES_LENGTH);
+        }
+
+        $cap = (object) [
+            'sessionid' => $sessionid,
+            'attemptid' => (int) $session->attemptid,
+            'userid' => (int) $session->userid,
+            'sourcetype' => 'sidecam',
+            'fileid' => null,
+            'incidentflag' => $isincident ? 1 : 0,
+            'notes' => $cleannotes,
+            'timecreated' => $now,
+        ];
+        $DB->insert_record('quizaccess_triview_cap', $cap);
+
+        return true;
     }
 
     /**
@@ -2203,6 +2585,20 @@ class session_manager {
         $DB->delete_records('quizaccess_triview_cap', ['sessionid' => $sessionid]);
         $DB->delete_records('quizaccess_triview_ses', ['id' => $sessionid]);
         $transaction->allow_commit();
+
+        if ($session) {
+            $event = \quizaccess_triview\event\sessions_deleted::create([
+                'context' => $context,
+                'relateduserid' => (int) $session->userid > 0 ? (int) $session->userid : null,
+                'other' => [
+                    'quizid' => (int) $session->quizid,
+                    'scope' => 'single',
+                    'deletedcount' => 1,
+                    'sessionids' => [$sessionid],
+                ],
+            ]);
+            $event->trigger();
+        }
     }
 
     /**
@@ -2251,14 +2647,32 @@ class session_manager {
         }
 
         $transaction = $DB->start_delegated_transaction();
+        $userids = [];
         foreach ($records as $rec) {
             self::clear_grace_tokens((int) $rec->id, (int) $rec->userid);
+            if ((int) $rec->userid > 0) {
+                $userids[(int) $rec->userid] = (int) $rec->userid;
+            }
         }
         $DB->delete_records_list('quizaccess_triview_cap', 'sessionid', $validids);
         $DB->delete_records_list('quizaccess_triview_ses', 'id', $validids);
         $transaction->allow_commit();
 
-        return count($validids);
+        $deletedcount = count($validids);
+        $relateduserid = (count($userids) === 1) ? (int) reset($userids) : null;
+        $event = \quizaccess_triview\event\sessions_deleted::create([
+            'context' => $context,
+            'relateduserid' => $relateduserid,
+            'other' => [
+                'quizid' => $quizid,
+                'scope' => 'selected',
+                'deletedcount' => $deletedcount,
+                'sessionids' => array_slice($validids, 0, 200),
+            ],
+        ]);
+        $event->trigger();
+
+        return $deletedcount;
     }
 
     /**
@@ -2304,6 +2718,19 @@ class session_manager {
         $DB->delete_records_list('quizaccess_triview_cap', 'sessionid', $sessionids);
         $DB->delete_records_list('quizaccess_triview_ses', 'id', $sessionids);
         $transaction->allow_commit();
+
+        $cleanids = array_map('intval', $sessionids);
+        $event = \quizaccess_triview\event\sessions_deleted::create([
+            'context' => $context,
+            'relateduserid' => $userid,
+            'other' => [
+                'quizid' => $quizid,
+                'scope' => 'user',
+                'deletedcount' => count($cleanids),
+                'sessionids' => array_slice($cleanids, 0, 200),
+            ],
+        ]);
+        $event->trigger();
     }
 
     /**
@@ -2344,5 +2771,17 @@ class session_manager {
         }
         $DB->delete_records('quizaccess_triview_ses', ['quizid' => $quizid]);
         $transaction->allow_commit();
+
+        $cleanids = array_map('intval', $sessionids);
+        $event = \quizaccess_triview\event\sessions_deleted::create([
+            'context' => $context,
+            'other' => [
+                'quizid' => $quizid,
+                'scope' => 'all',
+                'deletedcount' => count($cleanids),
+                'sessionids' => array_slice($cleanids, 0, 200),
+            ],
+        ]);
+        $event->trigger();
     }
 }

@@ -123,12 +123,14 @@ class log_incident extends external_api {
             'userid' => (int) $USER->id,
         ]);
 
+        $allowfallbackevent = ($params['sourcetype'] === 'screen' && $eventtype === 'mobile_fallback_active');
         if (
             !$session ||
             session_manager::is_session_expired($session) ||
             !in_array($session->status, [session_manager::STATUS_ACTIVE, session_manager::STATUS_PAUSED], true) ||
             (int) $session->consenttime <= 0 ||
-            empty($session->attemptid)
+            empty($session->attemptid) ||
+            !session_manager::is_channel_enabled($cfg, $params['sourcetype'], $session, $allowfallbackevent)
         ) {
             throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
         }

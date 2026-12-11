@@ -66,8 +66,8 @@ $context = context_module::instance($cm->id);
 require_capability('quizaccess/triview:viewreport', $context);
 $canmanage = has_capability('quizaccess/triview:manage', $context);
 $quizid = (int) $quiz->id;
-$alloweduserids = session_manager::get_accessible_group_user_ids($course, $cm, $context);
-$grouprestricted = ($alloweduserids !== null);
+$accessiblegroupids = session_manager::get_accessible_group_ids($course, $cm, $context);
+$grouprestricted = ($accessiblegroupids !== null);
 $candeleteall = ($canmanage && !$grouprestricted);
 
 $applygroupfilter = static function (
@@ -76,28 +76,30 @@ $applygroupfilter = static function (
     string $alias,
     string $prefix
 ) use (
-    $DB,
-    $alloweduserids
+    $course,
+    $cm,
+    $context
 ): void {
-    if ($alloweduserids === null) {
-        return;
+    [$grpsql, $grpparams] = session_manager::get_accessible_group_filter_sql(
+        $course,
+        $cm,
+        $context,
+        "{$alias}.userid",
+        $prefix
+    );
+    if ($grpsql !== '') {
+        $wheres[] = $grpsql;
+        $params += $grpparams;
     }
-    if (empty($alloweduserids)) {
-        $wheres[] = '1 = 0';
-        return;
-    }
-    [$grpsql, $grpparams] = $DB->get_in_or_equal($alloweduserids, SQL_PARAMS_NAMED, $prefix);
-    $wheres[] = "{$alias}.userid {$grpsql}";
-    $params += $grpparams;
 };
 
 if ($grouprestricted) {
-    if ($filteruserid > 0 && !in_array($filteruserid, $alloweduserids, true)) {
+    if ($filteruserid > 0 && !session_manager::can_viewer_access_user($course, $cm, $context, $filteruserid)) {
         $filteruserid = 0;
     }
     if ($filterattemptid > 0) {
         $attemptuserid = (int) $DB->get_field('quiz_attempts', 'userid', ['id' => $filterattemptid, 'quiz' => $quizid]);
-        if ($attemptuserid <= 0 || !in_array($attemptuserid, $alloweduserids, true)) {
+        if ($attemptuserid <= 0 || !session_manager::can_viewer_access_user($course, $cm, $context, $attemptuserid)) {
             $filterattemptid = 0;
         }
     }
@@ -110,7 +112,10 @@ if ($filtersessionid > 0) {
         $sessioncheckparams['userid'] = $filteruserid;
     }
     $selectedsesrec = $DB->get_record('quizaccess_triview_ses', $sessioncheckparams, 'id, userid');
-    if (!$selectedsesrec || ($grouprestricted && !in_array((int) $selectedsesrec->userid, $alloweduserids, true))) {
+    if (
+        !$selectedsesrec ||
+        ($grouprestricted && !session_manager::can_viewer_access_user($course, $cm, $context, (int) $selectedsesrec->userid))
+    ) {
         $filtersessionid = 0;
     }
 }
@@ -195,7 +200,7 @@ if (in_array($action, ['deletesession', 'deletesessions', 'deleteuser', 'deletea
             '*',
             MUST_EXIST
         );
-        if ($grouprestricted && !in_array((int) $targetsession->userid, $alloweduserids, true)) {
+        if ($grouprestricted && !session_manager::can_viewer_access_user($course, $cm, $context, (int) $targetsession->userid)) {
             throw new \required_capability_exception($context, 'moodle/site:accessallgroups', 'nopermissions', '');
         }
         $targetuser = $DB->get_record('user', ['id' => (int) $targetsession->userid], '*', MUST_EXIST);
@@ -247,7 +252,7 @@ if (in_array($action, ['deletesession', 'deletesessions', 'deleteuser', 'deletea
         }
         if ($grouprestricted) {
             foreach ($targetsessions as $tses) {
-                if (!in_array((int) $tses->userid, $alloweduserids, true)) {
+                if (!session_manager::can_viewer_access_user($course, $cm, $context, (int) $tses->userid)) {
                     throw new \required_capability_exception($context, 'moodle/site:accessallgroups', 'nopermissions', '');
                 }
             }
@@ -290,7 +295,7 @@ if (in_array($action, ['deletesession', 'deletesessions', 'deleteuser', 'deletea
         }
     } else if ($action === 'deleteuser') {
         $targetuserid = $deleteuserid > 0 ? $deleteuserid : $filteruserid;
-        if ($grouprestricted && !in_array($targetuserid, $alloweduserids, true)) {
+        if ($grouprestricted && !session_manager::can_viewer_access_user($course, $cm, $context, $targetuserid)) {
             throw new \required_capability_exception($context, 'moodle/site:accessallgroups', 'nopermissions', '');
         }
         $targetuser = $DB->get_record('user', ['id' => $targetuserid], '*', MUST_EXIST);
@@ -429,6 +434,8 @@ if ($totalsessions > 0) {
 $sesselectsql = "SELECT s.*,
                         qa.attempt AS attemptnum,
                         qa.state AS attemptstate,
+                        qa.timestart AS attempttimestart,
+                        qa.timefinish AS attempttimefinish,
                         u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename,
                         COUNT(c.id) AS capturescount,
                         COALESCE(SUM(CASE WHEN c.incidentflag = 1 THEN 1 ELSE 0 END), 0) AS incidentscount,
@@ -445,7 +452,7 @@ $sesselectsql = "SELECT s.*,
 $sesgroupbysql = "GROUP BY s.id, s.attemptid, s.quizid, s.userid, s.tokenhash, s.tokenexpires,
                            s.mobilepaired, s.isfallbackmobile, s.lastheartbeat, s.pcactiveuntil, s.status, s.consenttime,
                            s.timecreated, s.timemodified,
-                           qa.attempt, qa.state,
+                           qa.attempt, qa.state, qa.timestart, qa.timefinish,
                            u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic,
                            u.middlename, u.alternatename";
 
@@ -591,6 +598,19 @@ $formatsessionrow = static function (\stdClass $srow) use (
     $lastheartbeatdate = $haslastheartbeat ? trim(userdate((int) $srow->lastheartbeat, '%d %b %Y')) : '';
     $lastheartbeatclock = $haslastheartbeat ? trim(userdate((int) $srow->lastheartbeat, $clockformat)) : '';
 
+    $interval = max(10, (int) ($quizcfg->shotinterval ?? 30));
+    $startts = !empty($srow->attempttimestart)
+        ? max((int) $srow->attempttimestart, (int) $srow->timecreated)
+        : (int) $srow->timecreated;
+    if (!empty($srow->attempttimefinish) && (int) $srow->attempttimefinish > 0) {
+        $endts = (int) $srow->attempttimefinish;
+    } else if (in_array($effectivestatus, [session_manager::STATUS_FINISHED, session_manager::STATUS_EXPIRED], true)) {
+        $endts = max($startts, (int) $srow->timemodified);
+    } else {
+        $endts = $now;
+    }
+    $elapsed = max(0, $endts - $startts);
+
     $iscompletedoraged = ($effectivestatus === session_manager::STATUS_FINISHED) ||
         (
             in_array($effectivestatus, [session_manager::STATUS_ACTIVE, session_manager::STATUS_PAUSED], true) &&
@@ -598,13 +618,16 @@ $formatsessionrow = static function (\stdClass $srow) use (
         );
     $hasmissingevidence = false;
     if ($iscompletedoraged && !empty($quizcfg->enabled)) {
-        if (!empty($quizcfg->reqwebcam) && (int) ($srow->webcamfiles ?? 0) === 0) {
+        $minexpected = ($hasattempt && $elapsed >= (3 * $interval))
+            ? max(2, (int) floor(($elapsed / $interval) * 0.35))
+            : 1;
+        if (!empty($quizcfg->reqwebcam) && (int) ($srow->webcamfiles ?? 0) < $minexpected) {
             $hasmissingevidence = true;
         }
-        if (!empty($quizcfg->reqscreen) && empty($srow->isfallbackmobile) && (int) ($srow->screenfiles ?? 0) === 0) {
+        if (!empty($quizcfg->reqscreen) && empty($srow->isfallbackmobile) && (int) ($srow->screenfiles ?? 0) < $minexpected) {
             $hasmissingevidence = true;
         }
-        if (!empty($quizcfg->reqsidecam) && (int) ($srow->sidecamfiles ?? 0) === 0) {
+        if (!empty($quizcfg->reqsidecam) && (int) ($srow->sidecamfiles ?? 0) < $minexpected) {
             $hasmissingevidence = true;
         }
     }
@@ -612,6 +635,7 @@ $formatsessionrow = static function (\stdClass $srow) use (
     $isselected = ($dbsessionid === $filtersessionid);
     return [
         'id' => $dbsessionid,
+        'userid' => (int) $srow->userid,
         'sessionnum' => $sessionnum,
         'sessiontooltip' => $sessiontooltip,
         'attemptid' => $hasattempt ? $dbattemptid : 0,
@@ -815,7 +839,8 @@ if ($showtimeline) {
             $isclipboard = ($cap->sourcetype === 'clipboard');
             $istranslate = ($cap->sourcetype === 'translate');
             $displaynotes = preg_replace(
-                '/^(?:focus_lost|focus_restored|clipboard_blocked|translate_detected|translate_restored):?\s*/',
+                '/^(?:focus_lost|focus_restored|clipboard_blocked|translate_detected|translate_restored|' .
+                'mobile_disconnected|heartbeat_lost|source_restored):?\s*/',
                 '',
                 $rawnotes
             );
@@ -1123,6 +1148,25 @@ $templatecontext = [
     'timeline' => $timeline,
     'hastimeline' => !empty($timeline),
 ];
+
+$viewrelateduserid = null;
+if ($selectedsession !== null && !empty($selectedsession['userid'])) {
+    $viewrelateduserid = (int) $selectedsession['userid'];
+} else if ($filteruserid > 0) {
+    $viewrelateduserid = $filteruserid;
+}
+$viewevent = \quizaccess_triview\event\report_viewed::create([
+    'context' => $context,
+    'relateduserid' => $viewrelateduserid,
+    'other' => [
+        'quizid' => $quizid,
+        'sessionid' => $filtersessionid,
+        'attemptid' => $filterattemptid,
+        'sourcetype' => $filtersourcetype,
+        'incidentsonly' => (int) $incidentsonly,
+    ],
+]);
+$viewevent->trigger();
 
 $PAGE->requires->js_call_amd('quizaccess_triview/report', 'init', []);
 

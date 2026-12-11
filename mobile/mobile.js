@@ -51,6 +51,7 @@
     var PORTRAIT_IDEAL_W = 640;
     var PORTRAIT_IDEAL_H = 480;
     var MAX_CAPTURE_EDGE = 960;
+    var MAX_UPLOAD_BYTES = 190 * 1024;
 
     var subtitleEl = document.getElementById("tv-quiz-subtitle");
     var video = document.getElementById("tv-video");
@@ -596,19 +597,35 @@
             ctx.clearRect(0, 0, dw, dh);
             ctx.drawImage(video, 0, 0, dw, dh);
 
-            canvas.toBlob(function(blob) {
-                if (blob && blob.type === "image/webp") {
-                    resolve(blob);
-                    return;
+            function encodeBlob(webpQ, jpegQ) {
+                return new Promise(function(res, rej) {
+                    canvas.toBlob(function(blob) {
+                        if (blob && blob.type === "image/webp") {
+                            res(blob);
+                            return;
+                        }
+                        canvas.toBlob(function(jpegBlob) {
+                            if (!jpegBlob || jpegBlob.type !== "image/jpeg") {
+                                rej(new Error("WebP and JPEG encoding unsupported"));
+                                return;
+                            }
+                            res(jpegBlob);
+                        }, "image/jpeg", jpegQ);
+                    }, "image/webp", webpQ);
+                });
+            }
+
+            encodeBlob(0.6, 0.65).then(function(blob) {
+                if (blob.size > MAX_UPLOAD_BYTES) {
+                    return encodeBlob(0.45, 0.45);
                 }
-                canvas.toBlob(function(jpegBlob) {
-                    if (!jpegBlob || jpegBlob.type !== "image/jpeg") {
-                        reject(new Error("WebP and JPEG encoding unsupported"));
-                        return;
-                    }
-                    resolve(jpegBlob);
-                }, "image/jpeg", 0.65);
-            }, "image/webp", 0.6);
+                return blob;
+            }).then(function(blob) {
+                if (blob.size > MAX_UPLOAD_BYTES) {
+                    return encodeBlob(0.3, 0.3);
+                }
+                return blob;
+            }).then(resolve, reject);
         });
     }
 

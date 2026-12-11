@@ -473,7 +473,9 @@ class provider implements
         }
 
         if ($removeuserids === null || $remaining !== $currentids) {
-            $DB->set_field('quizaccess_triview_cfg', 'mobileusers', json_encode($remaining), ['id' => (int) $cfg->id]);
+            $newvalue = empty($remaining) ? null : json_encode($remaining);
+            $DB->set_field('quizaccess_triview_cfg', 'mobileusers', $newvalue, ['id' => (int) $cfg->id]);
+            session_manager::clear_quiz_config_cache($quizid);
         }
     }
 }

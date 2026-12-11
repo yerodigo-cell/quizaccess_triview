@@ -85,7 +85,7 @@ class refresh_mobile_qr extends external_api {
         \core\session\manager::write_close();
 
         $cfg = session_manager::get_quiz_config((int) $cm->instance);
-        if (empty($cfg->enabled)) {
+        if (empty($cfg->enabled) || empty($cfg->reqsidecam)) {
             throw new \moodle_exception('error_session_invalid', 'quizaccess_triview');
         }
 

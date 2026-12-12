@@ -2286,13 +2286,15 @@ body.quizaccess-triview-locked .quizaccess-triview-veil-prompt {
 .quizaccess-triview-quick-pill {
     display: inline-flex;
     align-items: center;
-    padding: 0.32rem 0.78rem;
-    border-radius: 9999px;
+    justify-content: center;
+    padding: 0.34rem 0.75rem;
+    border-radius: 6px;
     border: 1px solid #cbd5e1;
     background-color: #fff;
     color: #334155;
     font-size: 0.82rem;
     font-weight: 600;
+    line-height: 1.35;
     text-decoration: none;
     transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
@@ -2304,13 +2306,23 @@ body.quizaccess-triview-locked .quizaccess-triview-veil-prompt {
     text-decoration: none;
 }
 
+.quizaccess-triview-quick-pill:focus-visible {
+    background-color: #f1f5f9;
+    border-color: #94a3b8;
+    color: #0f172a;
+    text-decoration: none;
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+}
+
 .quizaccess-triview-quick-pill.is-active {
     background-color: #2563eb;
     border-color: #2563eb;
     color: #fff;
 }
 
-.quizaccess-triview-quick-pill.is-active:hover {
+.quizaccess-triview-quick-pill.is-active:hover,
+.quizaccess-triview-quick-pill.is-active:focus-visible {
     background-color: #1d4ed8;
     border-color: #1d4ed8;
     color: #fff;
@@ -2325,6 +2337,20 @@ body.quizaccess-triview-locked .quizaccess-triview-veil-prompt {
 .quizaccess-triview-quick-pill.is-incident-pill.is-active {
     background-color: #dc2626;
     border-color: #dc2626;
+    color: #fff;
+}
+
+.quizaccess-triview-quick-pill.is-incident-pill:not(.is-active):hover,
+.quizaccess-triview-quick-pill.is-incident-pill:not(.is-active):focus-visible {
+    background-color: #fee2e2;
+    border-color: #f87171;
+    color: #991b1b;
+}
+
+.quizaccess-triview-quick-pill.is-incident-pill.is-active:hover,
+.quizaccess-triview-quick-pill.is-incident-pill.is-active:focus-visible {
+    background-color: #b91c1c;
+    border-color: #b91c1c;
     color: #fff;
 }
 

@@ -149,6 +149,6 @@ TriView Proctor implements Moodle's Privacy Subsystem in full (`classes/privacy/
 
 ## Author & License
 
-- **Author:** Roger Díaz
-- **Copyright:** © 2026 Roger Díaz
+- **Author:** EduPlugins Studio
+- **Copyright:** © 2026 EduPlugins Studio
 - **License:** [GNU General Public License v3 or later](http://www.gnu.org/copyleft/gpl.html)
